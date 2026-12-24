@@ -39,7 +39,7 @@ These are working defaults. Changing 1 or 2 after M1 is expensive.
 
 | # | Topic | Default in this roadmap | Why |
 |---|---|---|---|
-| 1 | Language | Go | Single binary, fast start (§14 asks for under 150 ms) |
+| 1 | Language | Rust (decided) | Single binary, fast start (§14 asks for under 150 ms) |
 | 2 | Native agent files | `aifx` writes only blocks or files it owns, and records them in an ownership ledger | Makes uninstall and repair safe |
 | 3 | Removing inherited items | `disabled` works for skills and MCP servers, **not** for plugins declared by a shared layer | §7.2 allows tombstones; Uber says later layers never remove plugins |
 | 4 | Code Mode | `mcp search / call` works without installing the server into any agent | Matches Uber; central to context savings |
@@ -62,7 +62,7 @@ Each milestone ends in a usable release. Do not start one until the previous exi
 
 ### M0: Foundations
 
-- [ ] Go module, CLI framework, `--help`, `--version`, `--json`
+- [ ] Rust crate, CLI framework, `--help`, `--version`, `--json`
 - [ ] Stable exit code table; results on stdout, diagnostics on stderr
 - [ ] Path resolution with environment overrides (§7.4)
 - [ ] Atomic file writer with backup, rollback and ownership ledger
@@ -175,18 +175,21 @@ Known limits: an event means a skill was activated, not that it worked. Codex se
 
 ## 5. Proposed layout
 
+One crate, with a library behind the `aifx` binary. Modules appear as their milestone starts.
+
 ```text
-cmd/aifx/            entry point
-internal/cli/        commands and output
-internal/config/     layers, merge, trust
-internal/agents/     base, claudecode, codex, opencode
-internal/catalog/    marketplaces and index
-internal/packages/   skills, plugins, personas, lock file
-internal/mcp/        client, catalog, schema validation
-internal/hooks/      provisioning and handler (no public command)
-internal/telemetry/  event store, OTLP receiver and export
-internal/fsutil/     atomic writes and ownership ledger
-testdata/            mock agents, mock MCP server, fixtures
+src/main.rs          entry point
+src/cli.rs           commands and output
+src/config/          layers, merge, trust
+src/agents/          base, claude_code, codex, opencode
+src/catalog/         marketplaces and index
+src/packages/        skills, plugins, personas, lock file
+src/mcp/             client, catalog, schema validation
+src/hooks/           provisioning and handler (no public command)
+src/telemetry/       event store, OTLP receiver and export
+src/fsutil/          atomic writes, transactions and ownership ledger
+examples/mockagent   stand-in agent for tests
+tests/               end-to-end and golden tests
 ```
 
 ## 6. Testing gates
