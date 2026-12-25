@@ -2,8 +2,8 @@
 
 An open-source CLI, inspired by Uber's `aifx`, for configuring and launching AI coding agents.
 
-**Status:** M0 (foundations). The binary only reports help and version so far.
-See the [roadmap](docs/ROADMAP.md).
+**Status:** M1. `aifx` launches Claude Code and Codex with layered configuration.
+Skills, plugins and MCP are not applied yet. See the [roadmap](docs/ROADMAP.md).
 
 ## Build
 
@@ -16,6 +16,18 @@ cargo test
 ```
 
 Refresh golden files with `UPDATE_GOLDEN=1 cargo test`.
+
+## Use
+
+```bash
+aifx doctor                       # check configuration and agents
+aifx agent run claude             # or: codex
+aifx agent run codex --dry-run    # show what would be launched
+aifx agent run codex -- exec "explain this repo"
+aifx config explain               # where each value comes from
+```
+
+See [docs/configuration.md](docs/configuration.md) for the file format.
 
 ## Files
 
