@@ -18,8 +18,8 @@ agents:
 `aifx` passes these to the agent for that run only (`--model`, then `--settings` for Claude Code
 or `-c key=value` for Codex). It does not edit the agents' own configuration files.
 
-`plugins`, `skills`, `mcp.servers`, `persona` and `telemetry.enabled` are read and merged, but not
-applied yet.
+`plugins` and `skills` are installed as described in [marketplaces.md](marketplaces.md).
+`mcp.servers`, `persona` and `telemetry.enabled` are read and merged, but not applied yet.
 
 ## Layers
 

@@ -93,6 +93,13 @@ impl Ledger {
             .map(|(p, _)| p.as_path())
     }
 
+    /// Every owned path with its owner.
+    pub fn entries(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.files
+            .iter()
+            .map(|(p, r)| (p.as_path(), r.owner.as_str()))
+    }
+
     pub fn status(&self, path: &Path) -> Result<Status, Error> {
         let Some(record) = self.files.get(path) else {
             return Ok(Status::Unowned);

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Agent, M1, Settings};
+use super::{Agent, CURRENT, Settings};
 use crate::exit::{Code, Error};
 
 pub(super) const AGENT: Agent = Agent {
@@ -11,7 +11,9 @@ pub(super) const AGENT: Agent = Agent {
     aliases: &[],
     binary: "codex",
     binary_env: "AIFX_CODEX_BIN",
-    capabilities: M1,
+    capabilities: CURRENT,
+    skills: ".agents/skills",
+    home_env: None,
     render,
 };
 

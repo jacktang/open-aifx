@@ -46,17 +46,20 @@ impl TrustStore {
         self.files.get(path).is_some_and(|h| h == hash)
     }
 
-    pub fn trust(dirs: &Dirs, files: &[(&Path, &str)]) -> Result<(), Error> {
-        let mut tx = Transaction::begin(&dirs.state)?;
+    /// Records approval as part of `tx`.
+    pub fn record(
+        dirs: &Dirs,
+        tx: &mut Transaction,
+        files: &[(PathBuf, String)],
+    ) -> Result<(), Error> {
         let mut store = TrustStore::load(dirs)?;
         for (path, hash) in files {
-            store.files.insert(path.to_path_buf(), hash.to_string());
+            store.files.insert(path.clone(), hash.clone());
         }
         let path = store_path(dirs);
         let bytes = serde_json::to_vec_pretty(&store)
             .map_err(|e| config_error(&path.display().to_string(), e))?;
         tx.write(&path, &bytes, 0o600)?;
-        tx.commit()?;
         Ok(())
     }
 }
