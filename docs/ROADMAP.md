@@ -62,11 +62,11 @@ Each milestone ends in a usable release. Do not start one until the previous exi
 
 ### M0: Foundations
 
-- [ ] Rust crate, CLI framework, `--help`, `--version`, `--json`
-- [ ] Stable exit code table; results on stdout, diagnostics on stderr
-- [ ] Path resolution with environment overrides (§7.4)
-- [ ] Atomic file writer with backup, rollback and ownership ledger
-- [ ] CI on Linux and macOS; mock agent binary; golden-file test harness
+- [x] Rust crate, CLI framework, `--help`, `--version`, `--json`
+- [x] Stable exit code table; results on stdout, diagnostics on stderr
+- [x] Path resolution with environment overrides (§7.4)
+- [x] Atomic file writer with backup, rollback and ownership ledger
+- [x] CI on Linux and macOS; mock agent binary; golden-file test harness
 
 **Exit:** `aifx --version` ships as a binary, and an interrupted write leaves the original file intact.
 
