@@ -6,7 +6,7 @@ mod codex;
 use std::env;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
@@ -25,10 +25,10 @@ pub struct Capabilities {
     pub supports_personas: bool,
 }
 
-const M1: Capabilities = Capabilities {
+const CURRENT: Capabilities = Capabilities {
     supports_model: true,
     supports_settings: true,
-    supports_skills: false,
+    supports_skills: true,
     supports_mcp: false,
     supports_hooks: false,
     supports_personas: false,
@@ -45,6 +45,10 @@ pub struct Agent {
     /// Environment variable that points at a specific executable.
     pub binary_env: &'static str,
     pub capabilities: Capabilities,
+    /// Skill directory relative to the home directory or a project.
+    skills: &'static str,
+    /// Environment variable that moves the agent's home configuration.
+    home_env: Option<&'static str>,
     render: fn(Option<&str>, &Settings) -> Result<Vec<String>, Error>,
 }
 
@@ -64,6 +68,20 @@ impl Agent {
     /// Launch arguments that apply the configuration to this run only.
     pub fn render(&self, model: Option<&str>, settings: &Settings) -> Result<Vec<String>, Error> {
         (self.render)(model, settings)
+    }
+
+    /// Where the agent looks for skills under `base`.
+    pub fn skills_dir(&self, base: &Path, project: bool) -> PathBuf {
+        let moved = self
+            .home_env
+            .filter(|_| !project)
+            .and_then(env::var_os)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        match moved {
+            Some(home) => home.join("skills"),
+            None => base.join(self.skills),
+        }
     }
 
     /// The executable from the override variable, or else from `PATH`.

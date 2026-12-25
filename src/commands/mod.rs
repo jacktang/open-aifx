@@ -3,10 +3,15 @@
 mod agent;
 mod config;
 mod health;
+mod market;
+mod package;
+mod workspace;
 
 pub use agent::{RunOptions, list, run};
 pub use config::{explain, show, validate};
 pub use health::{agent_doctor, doctor, status};
+pub use market::{market_add, market_list, market_remove, market_update};
+pub use package::{Options, Scope, add, inspect, list as list_packages, remove, search, update};
 
 use std::io::{self, Write};
 

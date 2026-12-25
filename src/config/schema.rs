@@ -20,6 +20,9 @@ pub struct Document {
     pub persona: Option<String>,
     #[serde(default)]
     pub telemetry: Telemetry,
+    /// Extra marketplaces that packages may come from.
+    #[serde(default)]
+    pub marketplaces: BTreeMap<String, crate::packages::Origin>,
     /// Where the organization and team layers come from. User config only.
     #[serde(default)]
     pub layers: Sources,

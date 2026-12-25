@@ -35,6 +35,8 @@ pub struct Resolved {
     pub plugins: Vec<Item>,
     pub skills: Vec<Item>,
     pub servers: Vec<Item>,
+    /// Marketplaces declared by layers, by name.
+    pub marketplaces: BTreeMap<String, (Kind, crate::packages::Origin)>,
     pub warnings: Vec<String>,
 }
 
@@ -130,10 +132,14 @@ pub fn nest(leaves: impl Iterator<Item = (Vec<String>, Value)>) -> Map<String, V
     root
 }
 
-pub fn merge(layers: &[Layer]) -> Resolved {
+pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Resolved {
     let mut out = Resolved::default();
     for layer in layers {
         let doc = &layer.doc;
+        for (name, origin) in &doc.marketplaces {
+            out.marketplaces
+                .insert(name.clone(), (layer.kind, origin.clone()));
+        }
         let path = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         for (name, agent) in &doc.agents {
             // Aliases such as `claude-code` share one entry.
@@ -210,6 +216,11 @@ pub fn merge(layers: &[Layer]) -> Resolved {
     out
 }
 
+/// The package name without its marketplace.
+pub fn bare(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 /// Adds, updates or (with `disabled`) removes one list item.
 fn apply(
     items: &mut Vec<Item>,
@@ -220,7 +231,8 @@ fn apply(
     disabled: bool,
     protected: bool,
 ) {
-    let found = items.iter().position(|i| i.id == id);
+    // `market/name` and `name` are the same package, installed under `name`.
+    let found = items.iter().position(|i| bare(&i.id) == bare(id));
     if disabled {
         match found {
             Some(i) if protected && items[i].shared => warnings.push(format!(

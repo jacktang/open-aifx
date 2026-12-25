@@ -1,0 +1,364 @@
+//! What is declared here, resolved to exact packages, and put into place.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use crate::config::{
+    Context, Item, Layer, bare, config_error, merge, project_root, reject_symlinks,
+};
+use crate::exit::{Code, Error};
+use crate::fsutil::{Transaction, sha256};
+use crate::packages::{
+    self, Change, Fresh, Kind, Lock, Origin, Placement, Prune, Registry, Request, Resolution,
+};
+
+/// A project file that needs approval before it is acted on.
+pub struct Untrusted {
+    pub source: String,
+    pub path: Option<PathBuf>,
+    pub hash: String,
+    pub text: String,
+}
+
+pub struct ProjectLock {
+    pub lock: Lock,
+    pub trusted: bool,
+    text: String,
+}
+
+pub struct Workspace {
+    pub ctx: Context,
+    pub layers: Vec<Layer>,
+    pub user_lock: Lock,
+    pub project_lock: Option<ProjectLock>,
+}
+
+/// What an update re-resolves.
+#[derive(Default)]
+pub struct Renew {
+    /// The project scope is being updated, rather than the user's.
+    pub project: bool,
+    pub unpin: BTreeSet<(Kind, String)>,
+    pub fresh: Fresh,
+}
+
+/// The packages for the home directory and for this project.
+#[derive(Default)]
+pub struct Plan {
+    pub home: Resolution,
+    pub project: Resolution,
+}
+
+impl Workspace {
+    pub fn load(ctx: Context) -> Result<Workspace, Error> {
+        let layers = crate::config::load(&ctx)?;
+        let mut workspace = Workspace {
+            ctx,
+            layers,
+            user_lock: Lock::default(),
+            project_lock: None,
+        };
+        let path = workspace.user_lock_path();
+        if let Some(text) = Lock::read(&path)? {
+            workspace.user_lock = Lock::parse(&text, &path)?;
+        }
+        let path = workspace.project_lock_path();
+        if !workspace.ctx.skip_project && path != workspace.user_lock_path() {
+            reject_symlinks(&path)?;
+            if let Some(text) = Lock::read(&path)? {
+                let trust = crate::config::TrustStore::load(&workspace.ctx.dirs)?;
+                workspace.project_lock = Some(ProjectLock {
+                    lock: Lock::parse(&text, &path)?,
+                    trusted: trust.is_trusted(&path, &sha256(text.as_bytes())),
+                    text,
+                });
+            }
+        }
+        Ok(workspace)
+    }
+
+    /// The Git root, or the current directory outside a repository.
+    pub fn project_base(&self) -> PathBuf {
+        project_root(&self.ctx.cwd)
+            .unwrap_or(&self.ctx.cwd)
+            .to_path_buf()
+    }
+
+    pub fn user_lock_path(&self) -> PathBuf {
+        self.ctx.dirs.config.join("lock.yaml")
+    }
+
+    pub fn project_lock_path(&self) -> PathBuf {
+        self.project_base().join(".aifx/lock.yaml")
+    }
+
+    pub fn untrusted(&self) -> Vec<Untrusted> {
+        let mut list: Vec<Untrusted> = self
+            .layers
+            .iter()
+            .filter(|l| !l.trusted)
+            .map(|l| Untrusted {
+                source: l.source.clone(),
+                path: l.path.clone(),
+                hash: l.hash.clone(),
+                text: l.text.clone(),
+            })
+            .collect();
+        if let Some(lock) = self.project_lock.as_ref().filter(|l| !l.trusted) {
+            let path = self.project_lock_path();
+            list.push(Untrusted {
+                source: path.display().to_string(),
+                path: Some(path),
+                hash: sha256(lock.text.as_bytes()),
+                text: lock.text.clone(),
+            });
+        }
+        list
+    }
+
+    /// Treats the project files as trusted, once the user has approved them, and returns
+    /// what to record.
+    pub fn approve(&mut self) -> Vec<(PathBuf, String)> {
+        let approved = self
+            .untrusted()
+            .into_iter()
+            .filter_map(|u| Some((u.path?, u.hash)))
+            .collect();
+        self.layers.iter_mut().for_each(|l| l.trusted = true);
+        if let Some(lock) = &mut self.project_lock {
+            lock.trusted = true;
+        }
+        approved
+    }
+
+    /// Registered marketplaces, plus those declared by trusted configuration.
+    pub fn markets(&self, project: bool) -> Result<BTreeMap<String, Origin>, Error> {
+        let mut markets = Registry::load(&self.ctx.dirs)?.marketplaces;
+        let layers = self
+            .layers
+            .iter()
+            .filter(|l| l.trusted && (project || !l.kind.is_project()));
+        for layer in layers {
+            for (name, origin) in &layer.doc.marketplaces {
+                packages::check_id(name)?;
+                // Otherwise a repository could redirect a name the user relies on.
+                if markets.get(name).is_some_and(|known| known != origin) {
+                    return Err(config_error(
+                        &layer.source,
+                        format!("marketplace `{name}` is already defined with another source"),
+                    ));
+                }
+                markets.insert(name.clone(), origin.clone());
+            }
+        }
+        Ok(markets)
+    }
+
+    /// Declared packages: those of the user, team and organization, or those of the project.
+    /// The two are merged separately, so that declaring something personally does not
+    /// drop it from what the project records for others.
+    pub fn requests(&self, project: bool) -> Vec<Request> {
+        let resolved = merge(
+            self.layers
+                .iter()
+                .filter(|l| l.kind.is_project() == project),
+        );
+        // You can still switch off a skill that a project declares.
+        let off: Vec<&str> = self
+            .layers
+            .iter()
+            .filter(|l| project && !l.kind.is_project())
+            .flat_map(|l| &l.doc.skills)
+            .filter(|s| s.disabled)
+            .map(|s| bare(&s.id))
+            .collect();
+        let pick = |kind: Kind, items: &[Item]| -> Vec<Request> {
+            items
+                .iter()
+                .filter(|i| kind == Kind::Plugin || !off.contains(&bare(&i.id)))
+                .map(|i| Request {
+                    kind,
+                    id: i.id.clone(),
+                    version: i
+                        .spec
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                })
+                .collect()
+        };
+        let mut requests = pick(Kind::Plugin, &resolved.plugins);
+        requests.extend(pick(Kind::Skill, &resolved.skills));
+        requests
+    }
+
+    /// Resolves what is declared. `project` is false to leave the project out.
+    pub fn plan(&self, project: bool, renew: &Renew) -> Result<Plan, Error> {
+        // An update unpins only the scope being updated.
+        let without = |lock: &Lock, unpin: bool| {
+            let mut lock = lock.clone();
+            lock.packages
+                .retain(|p| !(unpin && renew.unpin.contains(&(p.kind, p.id.clone()))));
+            lock
+        };
+        let home_requests = self.requests(false);
+        let mut plan = Plan::default();
+        if !home_requests.is_empty() {
+            let user = without(&self.user_lock, !renew.project);
+            plan.home = packages::resolve(
+                &self.ctx.dirs,
+                &self.markets(false)?,
+                &[&user],
+                &home_requests,
+                &renew.fresh,
+            )?;
+        }
+        let project_requests = if project {
+            self.requests(true)
+        } else {
+            Vec::new()
+        };
+        if !project_requests.is_empty() {
+            let mut locks: Vec<Lock> = self
+                .project_lock
+                .iter()
+                .map(|l| without(&l.lock, renew.project))
+                .collect();
+            locks.push(without(&self.user_lock, renew.project));
+            plan.project = packages::resolve(
+                &self.ctx.dirs,
+                &self.markets(true)?,
+                &locks.iter().collect::<Vec<_>>(),
+                &project_requests,
+                &renew.fresh,
+            )?;
+        }
+        Ok(plan)
+    }
+
+    /// Places the planned skills and records the user lock, as part of `tx`.
+    /// `dropped` names project skills to remove. Others that are not in the plan stay,
+    /// because they may be declared in a directory that was not read this time.
+    pub fn apply(
+        &self,
+        tx: &mut Transaction,
+        plan: &Plan,
+        dropped: &[String],
+    ) -> Result<Applied, Error> {
+        let store = self.ctx.dirs.data.join("packages");
+        for package in plan.home.packages.iter().chain(&plan.project.packages) {
+            package.payload.save(&store)?;
+        }
+
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| Error::new(Code::Config, "HOME is not set"))?;
+        let home = Placement {
+            base: home,
+            project: false,
+        };
+        let project = Placement {
+            base: self.project_base(),
+            project: true,
+        };
+
+        let skills: Vec<_> = plan.home.skills().collect();
+        let mut changes = vec![packages::place(
+            &self.ctx.dirs,
+            tx,
+            &home,
+            &skills,
+            Prune::All,
+        )?];
+        let mut warnings = Vec::new();
+        let local: Vec<_> = plan
+            .project
+            .skills()
+            .filter(|p| {
+                let same_name = skills.iter().find(|h| h.locked.id == p.locked.id);
+                match same_name {
+                    Some(h) if h.locked.checksum == p.locked.checksum => false,
+                    Some(h) => {
+                        warnings.push(format!(
+                            "skill `{}` is {} for you and {} in this project; Claude Code uses yours",
+                            p.locked.id, h.locked.version, p.locked.version
+                        ));
+                        true
+                    }
+                    None => true,
+                }
+            })
+            .collect();
+        if !same_dir(&project.base, &home.base) {
+            changes.push(packages::place(
+                &self.ctx.dirs,
+                tx,
+                &project,
+                &local,
+                Prune::Only(dropped),
+            )?);
+        } else if !local.is_empty() {
+            return Err(home_is_project());
+        }
+
+        let lock = plan.home.lock();
+        if lock.packages != self.user_lock.packages {
+            write_lock(tx, &self.user_lock_path(), &lock)?;
+        }
+        warnings.extend(changes.iter().flat_map(|c| c.warnings.clone()));
+        Ok(Applied {
+            changes: vec![home, project].into_iter().zip(changes).collect(),
+            warnings,
+        })
+    }
+}
+
+pub struct Applied {
+    changes: Vec<(Placement, Change)>,
+    pub warnings: Vec<String>,
+}
+
+impl Applied {
+    pub fn written(&self) -> impl Iterator<Item = &PathBuf> {
+        self.changes.iter().flat_map(|(_, c)| &c.written)
+    }
+
+    pub fn removed(&self) -> impl Iterator<Item = &PathBuf> {
+        self.changes.iter().flat_map(|(_, c)| &c.removed)
+    }
+
+    /// Removes emptied directories. Call after the transaction commits.
+    pub fn tidy(&self) {
+        for (placement, change) in &self.changes {
+            packages::tidy(placement, &change.removed);
+        }
+    }
+}
+
+pub fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+pub fn home_is_project() -> Error {
+    Error::new(
+        Code::Usage,
+        "the project directory is your home directory; use --scope user",
+    )
+}
+
+pub fn write_lock(
+    tx: &mut Transaction,
+    path: &std::path::Path,
+    lock: &Lock,
+) -> Result<String, Error> {
+    let text =
+        serde_yaml_ng::to_string(lock).map_err(|e| Error::new(Code::Failure, e.to_string()))?;
+    tx.write(path, text.as_bytes(), 0o644)?;
+    Ok(text)
+}
+
+/// Whether two declared ids name the same package.
+pub fn same_name(a: &str, b: &str) -> bool {
+    bare(a) == bare(b)
+}

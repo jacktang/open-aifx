@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
 
@@ -12,6 +11,7 @@ use super::{config_error, trust::TrustStore};
 use crate::agents;
 use crate::exit::Error;
 use crate::fsutil::sha256;
+use crate::git::Repo;
 use crate::paths::Dirs;
 
 const MAX_SIZE: u64 = 1 << 20;
@@ -72,10 +72,19 @@ pub struct Context {
     pub skip_project: bool,
 }
 
+pub const PACKAGES: &str = "packages.yaml";
+
+/// The nearest directory at or above `cwd` that holds `.git`.
+pub fn project_root(cwd: &Path) -> Option<&Path> {
+    cwd.ancestors().find(|d| d.join(".git").exists())
+}
+
 /// Reads every layer that exists, lowest precedence first.
 pub fn load(ctx: &Context) -> Result<Vec<Layer>, Error> {
     let user_path = ctx.dirs.config.join("config.yaml");
     let user = read(Kind::User, &user_path)?;
+    // Written by `aifx skill add` and `aifx plugin add`.
+    let user_packages = read(Kind::User, &ctx.dirs.config.join(PACKAGES))?;
     let mut layers = Vec::new();
 
     let org = ctx.org_override.as_deref();
@@ -94,7 +103,7 @@ pub fn load(ctx: &Context) -> Result<Vec<Layer>, Error> {
         layers.push(from_source(ctx, Kind::Team, source)?);
     }
 
-    let root = ctx.cwd.ancestors().find(|d| d.join(".git").exists());
+    let root = project_root(&ctx.cwd);
     let mut project: Vec<&Path> = match root {
         Some(root) => ctx.cwd.ancestors().take_while(|d| *d != root).collect(),
         None => vec![ctx.cwd.as_path()],
@@ -111,13 +120,13 @@ pub fn load(ctx: &Context) -> Result<Vec<Layer>, Error> {
         } else {
             Kind::Directory
         };
-        layers.extend(read_project(
-            kind,
-            &dir.join(".aifx/config.yaml"),
-            &user_path,
-        )?);
+        for name in ["config.yaml", PACKAGES] {
+            let path = dir.join(".aifx").join(name);
+            layers.extend(read_project(kind, &path, &ctx.dirs.config.join(name))?);
+        }
     }
     layers.extend(user);
+    layers.extend(user_packages);
     for dir in &project {
         let path = dir.join(".aifx/config.local.yaml");
         layers.extend(read_project(Kind::Local, &path, &user_path)?);
@@ -160,7 +169,12 @@ fn read_project(kind: Kind, path: &Path, user_path: &Path) -> Result<Option<Laye
     if path == user_path {
         return Ok(None);
     }
-    // A repository must not be able to point aifx at some other file on this machine.
+    reject_symlinks(path)?;
+    read(kind, path)
+}
+
+/// A repository must not be able to point aifx at some other file on this machine.
+pub fn reject_symlinks(path: &Path) -> Result<(), Error> {
     for part in [path.parent().unwrap_or(path), path] {
         if fs::symlink_metadata(part).is_ok_and(|m| m.is_symlink()) {
             let shown = part.display().to_string();
@@ -170,7 +184,7 @@ fn read_project(kind: Kind, path: &Path, user_path: &Path) -> Result<Option<Laye
             ));
         }
     }
-    read(kind, path)
+    Ok(())
 }
 
 fn read(kind: Kind, path: &Path) -> Result<Option<Layer>, Error> {
@@ -190,6 +204,34 @@ fn read(kind: Kind, path: &Path) -> Result<Option<Layer>, Error> {
         .and_then(|f| f.take(MAX_SIZE + 1).read_to_string(&mut text))
         .map_err(|e| config_error(&shown, e))?;
     parse(kind, shown, Some(path.to_path_buf()), text).map(Some)
+}
+
+/// Replaces or adds the layer read from `path` with `text` that is about to be written.
+pub fn with_file(
+    mut layers: Vec<Layer>,
+    kind: Kind,
+    path: &Path,
+    text: String,
+) -> Result<Vec<Layer>, Error> {
+    let layer = parse(
+        kind,
+        path.display().to_string(),
+        Some(path.to_path_buf()),
+        text,
+    )?;
+    check(&layer)?;
+    match layers.iter().position(|l| l.path.as_deref() == Some(path)) {
+        Some(i) => layers[i] = layer,
+        None => {
+            // After the last layer of the same or a lower kind.
+            let at = layers
+                .iter()
+                .position(|l| l.kind as u8 > kind as u8)
+                .unwrap_or(layers.len());
+            layers.insert(at, layer);
+        }
+    }
+    Ok(layers)
 }
 
 fn required(kind: Kind, path: &Path) -> Result<Layer, Error> {
@@ -230,48 +272,9 @@ fn from_source(ctx: &Context, kind: Kind, source: &Source) -> Result<Layer, Erro
 /// Reads `config.yaml` at an exact commit. Fetches once, then works offline.
 fn from_git(dirs: &Dirs, kind: Kind, url: &str, rev: &str) -> Result<Layer, Error> {
     let shown = format!("{url}@{rev}:config.yaml");
-    if rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(config_error(
-            &shown,
-            "`rev` must be a full 40-character commit ID",
-        ));
-    }
-    if url.starts_with('-') {
-        return Err(config_error(&shown, "invalid Git URL"));
-    }
-    let repo = dirs.cache.join("layers").join(sha256(url.as_bytes()));
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("--git-dir")
-            .arg(&repo)
-            .args(args)
-            // Excludes transports such as `ext::` that run commands.
-            .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .map_err(|e| config_error(&shown, format!("cannot run git: {e}")))
-    };
-    let failed = |out: &std::process::Output| {
-        config_error(&shown, String::from_utf8_lossy(&out.stderr).trim())
-    };
-
-    let commit = format!("{rev}^{{commit}}");
-    if !git(&["cat-file", "-e", &commit])?.status.success() {
-        fs::create_dir_all(&repo).map_err(|e| config_error(&shown, e))?;
-        for args in [
-            &["init", "--quiet", "--bare"][..],
-            &["fetch", "--quiet", "--depth", "1", url, rev],
-        ] {
-            let out = git(args)?;
-            if !out.status.success() {
-                return Err(failed(&out));
-            }
-        }
-    }
-    let out = git(&["cat-file", "blob", &format!("{rev}:config.yaml")])?;
-    if !out.status.success() {
-        return Err(failed(&out));
-    }
-    let text = String::from_utf8(out.stdout).map_err(|e| config_error(&shown, e))?;
+    let repo = Repo::cached(&dirs.cache.join("layers"), url)?;
+    repo.ensure(rev)?;
+    let bytes = repo.blob(rev, "config.yaml")?;
+    let text = String::from_utf8(bytes).map_err(|e| config_error(&shown, e))?;
     parse(kind, shown, None, text)
 }
