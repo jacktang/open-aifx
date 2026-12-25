@@ -1,0 +1,8 @@
+Configure and launch AI coding agents
+
+Usage: aifx [OPTIONS]
+
+Options:
+      --json     Print machine-readable JSON
+  -V, --version  Print version information
+  -h, --help     Print help
