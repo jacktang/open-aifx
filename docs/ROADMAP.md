@@ -72,14 +72,14 @@ Each milestone ends in a usable release. Do not start one until the previous exi
 
 ### M1: Configuration and agent launch (FR-001, 002, 003, 010)
 
-- [ ] Versioned config schema and six-layer resolver with the merge rules of §7.2
-- [ ] Source of organization and team layers: local path or pinned Git reference
-- [ ] `config show / validate / explain`, with the origin of every value
-- [ ] Repository trust prompt (gap E)
-- [ ] Adapter interface with declared capabilities (§12.3)
-- [ ] Claude Code and Codex adapters: detect, version check, render config, launch
-- [ ] `agent run` with argument passthrough after `--`, signal and exit code forwarding, `--dry-run`
-- [ ] `agent list`, `agent doctor`, `doctor`, `status`
+- [x] Versioned config schema and six-layer resolver with the merge rules of §7.2
+- [x] Source of organization and team layers: local path or pinned Git reference
+- [x] `config show / validate / explain`, with the origin of every value
+- [x] Repository trust prompt (gap E)
+- [x] Adapter interface with declared capabilities (§12.3)
+- [x] Claude Code and Codex adapters: detect, version check, render config, launch
+- [x] `agent run` with argument passthrough after `--`, signal and exit code forwarding, `--dry-run`
+- [x] `agent list`, `agent doctor`, `doctor`, `status`
 
 **Exit:** both agents launch with layered config, unrelated user settings are unchanged, and a failed preparation changes nothing.
 
