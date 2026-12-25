@@ -85,14 +85,14 @@ Each milestone ends in a usable release. Do not start one until the previous exi
 
 ### M2: Skills, plugins and marketplaces (FR-004, 005)
 
-- [ ] `marketplace.yaml`, `skill.yaml`, `plugin.yaml` schemas (§8)
-- [ ] Git and local-directory marketplaces; offline cache; namespaced IDs for duplicates
-- [ ] Version and dependency resolver; `.aifx/lock.yaml` with revision and checksum
-- [ ] `skill` and `plugin` commands, with `--scope` and `--dry-run`
-- [ ] Per-agent skill placement. Claude Code: `.claude/skills`. Codex: `.agents/skills`
-- [ ] Package safety: path traversal and symlink checks, no install scripts
-- [ ] Reject `.mcp.json` inside packages; MCP servers are declared only in `plugin.yaml`
-- [ ] Always-on set expressed as organization-layer defaults
+- [x] `marketplace.yaml`, `skill.yaml`, `plugin.yaml` schemas (§8)
+- [x] Git and local-directory marketplaces; offline cache; namespaced IDs for duplicates
+- [x] Version and dependency resolver; `.aifx/lock.yaml` with revision and checksum
+- [x] `skill` and `plugin` commands, with `--scope` and `--dry-run`
+- [x] Per-agent skill placement. Claude Code: `.claude/skills`. Codex: `.agents/skills`
+- [x] Package safety: path traversal and symlink checks, no install scripts
+- [x] Reject `.mcp.json` inside packages; MCP servers are declared only in `plugin.yaml`
+- [x] Always-on set expressed as organization-layer defaults
 
 **Note:** current Codex CLI versions leave skill descriptions out of the initial skill list by default, so a skill may not trigger the same way in both agents. The adapter should warn, and marketplace names should be descriptive.
 
