@@ -104,6 +104,40 @@ impl Placement {
     }
 }
 
+/// The agents whose skill directory can take `package` without disturbing a file that
+/// someone else wrote or edited.
+pub fn free_agents(
+    dirs: &Dirs,
+    placement: &Placement,
+    package: &Package,
+) -> Result<Vec<&'static str>, Error> {
+    let ledger = Ledger::load(&ledger_path(dirs))?;
+    let owner = placement.owner(&package.locked.id);
+    let mut free = Vec::new();
+    for agent in &AGENTS {
+        let dir = placement.skills_dir(agent).join(&package.locked.id);
+        let ours = ledger
+            .entries()
+            .any(|(p, o)| o == owner && p.starts_with(&dir));
+        let occupied = fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some());
+        let mut usable = placement.check_links(&dir.join("SKILL.md")).is_ok();
+        for file in &package.payload.files {
+            let target = dir.join(&file.path);
+            let same = fs::read(&target).is_ok_and(|data| data == file.data);
+            usable &= same
+                || match ledger.status(&target)? {
+                    Status::Clean | Status::Missing => true,
+                    Status::Modified => false,
+                    Status::Unowned => (ours || !occupied) && !target.exists(),
+                };
+        }
+        if usable {
+            free.push(agent.id);
+        }
+    }
+    Ok(free)
+}
+
 /// Makes the skills at `placement` match `skills`, and removes the unlisted skills that
 /// `prune` selects. All changes are part of `tx`.
 pub fn place(

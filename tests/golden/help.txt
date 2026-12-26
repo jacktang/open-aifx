@@ -8,6 +8,7 @@ Commands:
   skill        Find, add and remove skills
   plugin       Find, add and remove plugins
   marketplace  Manage the catalogs that skills and plugins come from
+  mcp          Find and call tools on MCP servers
   doctor       Check the configuration and installed agents
   status       Summarize what applies in this directory
   help         Print this message or the help of the given subcommand(s)

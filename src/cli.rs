@@ -2,13 +2,14 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::commands::{self, Io, Options, RunOptions, Scope, output_error};
+use crate::commands::{self, CallOptions, Io, NewServer, Options, RunOptions, Scope, output_error};
 use crate::exit::{Code, Error};
 use crate::packages::Kind;
 use crate::text::printable;
@@ -49,6 +50,9 @@ enum Command {
     /// Manage the catalogs that skills and plugins come from
     #[command(subcommand)]
     Marketplace(MarketCommand),
+    /// Find and call tools on MCP servers
+    #[command(subcommand)]
+    Mcp(McpCommand),
     /// Check the configuration and installed agents
     Doctor,
     /// Summarize what applies in this directory
@@ -93,6 +97,65 @@ enum ConfigCommand {
     Explain {
         /// Limit to one key, such as agents.codex
         key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum McpCommand {
+    /// List servers and where each is declared
+    List,
+    /// Search the tools of every server
+    Search { query: String },
+    /// Call one tool
+    Call {
+        server: String,
+        tool: String,
+        /// An argument as key=value; repeatable
+        #[arg(long = "arg", value_name = "KEY=VALUE")]
+        pairs: Vec<String>,
+        /// All arguments as a JSON object
+        #[arg(long, value_name = "JSON", conflicts_with = "args_file")]
+        args: Option<String>,
+        /// Read the JSON object from a file, or `-` for standard input
+        #[arg(long, value_name = "PATH")]
+        args_file: Option<PathBuf>,
+        /// Write the result to a file
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Seconds to wait for the server
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=86400))]
+        timeout: Option<u64>,
+    },
+    /// List a server's tools, or show one tool's schema
+    Tools {
+        server: String,
+        tool: Option<String>,
+    },
+    /// Connect to a server and describe it
+    Inspect { server: String },
+    /// Add a server: `--url URL`, or `-- command args`
+    Add {
+        server: String,
+        #[arg(long)]
+        url: Option<String>,
+        /// 'Name: value'; use ${VAR} or ${keychain:NAME} for credentials
+        #[arg(long = "header", value_name = "HEADER")]
+        headers: Vec<String>,
+        /// NAME=value for the command's environment
+        #[arg(long = "env", value_name = "NAME=VALUE")]
+        env: Vec<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(last = true)]
+        command: Vec<String>,
+        #[command(flatten)]
+        options: ChangeOptions,
+    },
+    /// Remove a server that was added with aifx
+    Remove {
+        server: String,
+        #[command(flatten)]
+        options: ChangeOptions,
     },
 }
 
@@ -257,17 +320,71 @@ fn dispatch(args: Vec<OsString>, out: &mut dyn Write, err: &mut dyn Write) -> Re
             commands::market_update(io, name.as_deref())
         }
         Command::Marketplace(MarketCommand::Remove { name }) => commands::market_remove(io, &name),
+        Command::Mcp(command) => mcp(io, command),
         Command::Doctor => commands::doctor(io),
         Command::Status => commands::status(io),
     }
 }
 
+impl From<ChangeOptions> for Options {
+    fn from(o: ChangeOptions) -> Options {
+        Options {
+            scope: o.scope,
+            dry_run: o.dry_run,
+            trust: o.trust,
+        }
+    }
+}
+
+fn mcp(io: &mut Io, command: McpCommand) -> Result<(), Error> {
+    match command {
+        McpCommand::List => commands::mcp_list(io),
+        McpCommand::Search { query } => commands::search_tools(io, &query),
+        McpCommand::Call {
+            server,
+            tool,
+            pairs,
+            args,
+            args_file,
+            output,
+            timeout,
+        } => {
+            let options = CallOptions {
+                args,
+                args_file,
+                pairs,
+                output,
+                timeout,
+            };
+            commands::call(io, &server, &tool, options)
+        }
+        McpCommand::Tools { server, tool } => commands::tools(io, &server, tool.as_deref()),
+        McpCommand::Inspect { server } => commands::inspect_server(io, &server),
+        McpCommand::Add {
+            server,
+            url,
+            headers,
+            env,
+            description,
+            command,
+            options,
+        } => {
+            let server = NewServer {
+                id: server,
+                url,
+                headers,
+                env,
+                description,
+                command,
+            };
+            commands::mcp_add(io, server, options.into())
+        }
+        McpCommand::Remove { server, options } => commands::mcp_remove(io, &server, options.into()),
+    }
+}
+
 fn package(io: &mut Io, kind: Kind, command: PackageCommand) -> Result<(), Error> {
-    let options = |o: ChangeOptions| Options {
-        scope: o.scope,
-        dry_run: o.dry_run,
-        trust: o.trust,
-    };
+    let options = Options::from;
     match command {
         PackageCommand::Add {
             name,

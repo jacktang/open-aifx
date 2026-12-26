@@ -7,6 +7,7 @@ pub mod config;
 pub mod exit;
 pub mod fsutil;
 mod git;
+pub mod mcp;
 pub mod packages;
 pub mod paths;
 mod text;
