@@ -1,8 +1,8 @@
 # open-aifx: architecture and design
 
 This document describes how `aifx` is built (milestones M0 to M3a) and how the remaining
-milestones are meant to fit in. Sections 1 to 11 describe code that exists. Section 12 is a
-**proposal** that has not been built.
+milestones are meant to fit in. Sections 1 to 11 describe code that exists. Sections 12
+(next milestones) and 13 (telemetry) are **proposals** that have not been built.
 
 Related documents: [requirements](aifx_cli_requirements_spec.md) (§ numbers refer to it),
 [roadmap](ROADMAP.md), [configuration](configuration.md), [marketplaces](marketplaces.md),
@@ -306,29 +306,160 @@ flowchart LR
 
 ### 12.2 M3c and M3d: hooks and skill tracing
 
-- One hidden handler, `aifx __hook <agent>`, reads the agent's payload, writes an event and
-  always exits successfully, within 50 ms.
-- Events (§10.1) go to a local append-only store with a retention limit and `purge`. With
-  telemetry off, nothing is recorded.
-- Claude Code skill use comes from hooks. Codex skill use comes from a local OTLP receiver
-  that `agent run` starts, because a typed `$skill` makes no tool call.
-- The receiver needs a process that outlives `exec`, so `agent run` must either supervise the
-  agent or start a helper. **Decide before M3d.**
+These are the collection side of telemetry, described in [section 13](#13-telemetry).
 
 ### 12.3 Later
 
 - **M4 personas:** a named bundle of skills, plugins, servers and settings, expanded into one
   more input of the existing merge, so `config explain` can show its effect.
-- **M5 export:** a bounded queue from the local store to OTLP; never blocks a session.
+- **M5 export:** see [section 13.6](#136-export-m5).
 - **M6:** more adapters. When a second kind of difference appears (hooks, MCP writers),
   `Agent` should become a trait rather than a table. `aifx update` and signed releases.
 
-## 13. Open questions
+## 13. Telemetry
+
+**Status:** not built. Today `telemetry.enabled` is only read and merged: nothing is
+collected, stored or sent. This section covers spec §9.2, §9.3, §10 and FR-012/013.
+
+### 13.1 Goals
+
+Answer, without collecting content: which skills and MCP tools are used and how often they
+fail; whether agents launch and installs succeed; and how skill versions compare (§10.3).
+A count of invocations says nothing about quality, which needs separate evaluation.
+
+### 13.2 Pipeline
+
+```mermaid
+flowchart LR
+    subgraph collect[Collectors]
+        own["aifx itself<br/>agent run, mcp call, installs"]
+        hooks["Agent hooks<br/>aifx __hook"]
+        otlp["Codex receiver<br/>localhost OTLP"]
+    end
+    build["Event builder<br/>fixed fields only"]
+    store[("Local store")]
+    send["Exporter<br/>aifx __flush"]
+    remote[["Organization OTLP endpoint"]]
+
+    own --> build
+    hooks --> build
+    otlp --> build
+    build -->|if enabled| store
+    store --> send
+    send -->|if an endpoint is set| remote
+```
+
+Every collector goes through one builder. It is the only code that writes events, so privacy
+rules live in one place.
+
+### 13.3 Events
+
+| Event | Collector | Milestone |
+|---|---|---|
+| `agent.started` | `agent run`, before `exec` | M3c |
+| `mcp.tool.completed` (from the shell) | `aifx mcp call` | M3c |
+| `mcp.tool.completed` (inside the agent) | Hooks on MCP tools | M3c |
+| `skill.invoked` | Claude Code: hooks. Codex: receiver | M3d |
+| `package.changed` | `skill` and `plugin` add, update, remove | M3c |
+
+`agent.finished` is not listed: `exec` hands the process to the agent, so `aifx` does not
+see it end unless it supervises the session (13.4).
+
+| Field | Notes |
+|---|---|
+| `schema_version`, `event_id`, `event_type`, `timestamp` | Always present; time is UTC |
+| `installation_id` | Random, created when telemetry is first enabled |
+| `agent_id`, `agent_version` | `mcp call` learns the agent from `AIFX_AGENT` |
+| `session_id`, `turn_id` | Opaque values from the agent, where it gives them |
+| `project_id` | Hash of the project root, keyed with a local secret |
+| `skill_id`, `skill_version`, `plugin_id` | Only for packages `aifx` installed; others are `unmanaged` |
+| `invocation_type` | Skill events: chosen by the model, or typed by the user |
+| `mcp_server_id`, `tool_name` | Names only, for servers `aifx` knows |
+| `duration_ms`, `outcome`, `error_category` | Success, failure, timeout or cancelled; never error text |
+| `collector`, `hook_version` | Where the event came from |
+
+Never collected: prompts, tool arguments or results, source code, file contents, paths, user
+or host names, credentials. The builder takes typed fields and has no free-form attribute, so
+a new field has to be added on purpose. An agent's hook payload does contain such content;
+the handler reads the fields above and discards the rest without logging it.
+
+Internal server, tool and skill names can themselves be sensitive. They are shown to the user
+with the other fields before telemetry is enabled.
+
+### 13.4 Collection
+
+**Hooks (M3c).** `aifx __hook <agent>` reads the payload on stdin, appends one event and
+always exits successfully. Target: under 50 ms, no network. The installed hook entry is
+versioned and owned through the ledger; `doctor` reports missing or changed entries. Hooks
+arrive with an MCP integration, and with `skill add` or `plugin add` when telemetry is on
+(approved change to §4.3). A shared hook is removed only when nothing needs it.
+
+**Codex receiver (M3d).** A typed `$skill` makes no tool call, so hooks cannot see it. For
+the session, `agent run` listens on a loopback port, points Codex's OpenTelemetry log at it,
+keeps only skill events, and drops user and account IDs. It never replaces an exporter the
+user already configured. Because the listener must outlive the launch, `agent run` would
+start Codex as a child and forward signals and the exit status, but only when telemetry is
+on. Sessions started without `aifx agent run` are not traced.
+
+**Duplicates.** Events are deduplicated on session, turn, skill and invocation type. If M3b
+routes servers through `aifx __mcp`, that proxy also sees every call; exactly one of the
+proxy and the hook may record it (see open questions).
+
+### 13.5 Consent, configuration and storage
+
+- **Off by default.** While off: no events, no identifiers, no receiver. Installed hooks run
+  and record nothing.
+- Opting in shows the fields first. A repository cannot opt you in.
+  *Gap to fix in M3c:* today the rule covers repository and directory files but not an
+  approved `config.local.yaml`.
+- **Organization management** (§10.2) needs a new setting that lower layers cannot override.
+  Today the user layer always wins.
+- **Local-only mode:** enabled with no endpoint.
+- **Endpoint:** `telemetry.endpoint` and `telemetry.headers` (secret references), accepted only
+  from organization and user files, so that no project can redirect events.
+
+```yaml
+telemetry:
+  enabled: true
+  endpoint: https://otel.example.com/v1/logs   # leave out for local only
+  headers: {Authorization: "Bearer ${keychain:otel}"}
+  retention_days: 30
+```
+
+Events are JSON lines in `~/.local/state/aifx/telemetry/`, one file per day, mode 0600, each
+written with a single append so that parallel hooks need no lock. Proposed limits: 30 days
+and 10 MB, oldest removed first.
+
+The spec requires deletion and purge but names no command. Proposed:
+`aifx telemetry status | show | enable | disable | purge`.
+
+### 13.6 Export (M5)
+
+- OTLP over HTTP, as log records; HTTPS only, except to loopback.
+- No daemon: `agent run` and `mcp call` may start a detached `aifx __flush`. One runs at a
+  time, with a short deadline and exponential backoff across runs.
+- Delivery is at least once. The receiver can deduplicate on `event_id`.
+- A dead or slow endpoint never delays or fails a command or an agent session. The queue is
+  bounded by the store's limits.
+- `purge` removes unsent events. Deleting events already sent is up to the endpoint's owner.
+
+### 13.7 Diagnostics and tests
+
+`doctor` shows whether telemetry is on and who set it, the endpoint, queue size, the last
+export error and missing hooks, never secrets. Tests: recorded payloads from both agents,
+marker strings in prompts and arguments that must never reach the store, off means no files,
+a dead endpoint, hook timing, and duplicate events.
+
+## 14. Open questions
 
 | # | Question | Recommendation | Needed by |
 |---|---|---|---|
 | 1 | Proxy or native MCP entries in the agents? | Proxy | M3b |
 | 2 | Write entries at user scope, project scope or both? | Follow the scope of the declaration | M3b |
-| 3 | How does the Codex receiver live beyond `exec`? | `agent run` supervises only when telemetry is on | M3d |
-| 4 | Keep connections open between `mcp call`s? | No daemon until startup time proves a problem | later |
-| 5 | Update spec §4.3 for skill-only hooks? | Yes, it was approved and the file is unchanged | M3c |
+| 3 | With a proxy, record MCP events there or in hooks? | Proxy: one collector for both agents, no hook trust step | M3c |
+| 4 | Supervise Codex for the receiver instead of `exec`? | Yes, only when telemetry is on | M3d |
+| 5 | Can an organization force telemetry on or off? | Yes, through an explicit managed setting | M3c |
+| 6 | Retention of 30 days and 10 MB? | Start there, configurable downwards | M3c |
+| 7 | Add `aifx telemetry` commands? | Yes; §10.2 needs purge | M3c |
+| 8 | Keep connections open between `mcp call`s? | No daemon until startup time proves a problem | later |
+| 9 | Update spec §4.3 for skill-only hooks? | Yes, it was approved and the file is unchanged | M3c |
