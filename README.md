@@ -40,3 +40,4 @@ Override them with `AIFX_CONFIG_DIR`, `AIFX_DATA_DIR`, `AIFX_STATE_DIR` and `AIF
 (or the `XDG_*_HOME` variables).
 
 Exit codes are listed in [docs/exit-codes.md](docs/exit-codes.md).
+The architecture and design are in [docs/DESIGN.md](docs/DESIGN.md).
