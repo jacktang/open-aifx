@@ -7,7 +7,7 @@ mod market;
 mod payload;
 mod resolve;
 
-pub use install::{Change, Placement, Prune, place, tidy};
+pub use install::{Change, Placement, Prune, free_agents, place, tidy};
 pub use lock::{Lock, Locked};
 pub use manifest::{Kind, Listing, PluginManifest, SkillManifest, check_id};
 pub use market::{Fresh, Market, Origin, Registry, rev_file};

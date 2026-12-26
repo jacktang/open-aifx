@@ -53,6 +53,18 @@ pub struct Package {
 pub struct Mcp {
     #[serde(default)]
     pub servers: Vec<Server>,
+    /// Remote catalogs of MCP servers.
+    #[serde(default)]
+    pub gateways: Vec<Gateway>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gateway {
+    pub id: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -67,6 +79,14 @@ pub struct Server {
     pub args: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Environment for a stdio server. Values may be `${VAR}` or `${keychain:NAME}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    /// HTTP headers. Values may be `${VAR}` or `${keychain:NAME}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hooks: Option<BTreeMap<String, bool>>,
     #[serde(default, skip_serializing)]

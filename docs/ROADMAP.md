@@ -103,13 +103,13 @@ Each milestone ends in a usable release. Do not start one until the previous exi
 Ship in four steps.
 
 **M3a: Code Mode**
-- [ ] MCP client for stdio and streamable HTTP
-- [ ] Catalog interface with two sources: local config and a remote gateway; output names the source
-- [ ] `mcp add / remove / list / inspect / tools / search / call`
-- [ ] JSON Schema validation before calls; `call` output can be redirected to a file
-- [ ] Secrets in the OS keychain or environment references; never in YAML or logs
-- [ ] Errors separated into discovery, auth, transport, execution and parsing
-- [ ] Built-in skill that teaches agents to use `aifx mcp search` and `call`
+- [x] MCP client for stdio and streamable HTTP
+- [x] Catalog interface with two sources: local config and a remote gateway; output names the source
+- [x] `mcp add / remove / list / inspect / tools / search / call`
+- [x] JSON Schema validation before calls; `call` output can be redirected to a file
+- [x] Secrets in the OS keychain or environment references; never in YAML or logs
+- [x] Errors separated into discovery, auth, transport, execution and parsing
+- [x] Built-in skill that teaches agents to use `aifx mcp search` and `call`
 
 **M3b: Agent installation**
 - [ ] Write MCP entries for Claude Code and Codex

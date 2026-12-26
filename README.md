@@ -2,8 +2,9 @@
 
 An open-source CLI, inspired by Uber's `aifx`, for configuring and launching AI coding agents.
 
-**Status:** M2. `aifx` launches Claude Code and Codex with layered configuration, and installs
-skills and plugins from marketplaces. MCP is not supported yet. See the [roadmap](docs/ROADMAP.md).
+**Status:** M3a. `aifx` launches Claude Code and Codex with layered configuration, installs
+skills and plugins from marketplaces, and calls MCP tools from the shell. It does not yet add MCP
+servers to the agents themselves. See the [roadmap](docs/ROADMAP.md).
 
 ## Build
 
@@ -25,10 +26,12 @@ aifx agent run claude             # or: codex
 aifx agent run codex --dry-run    # show what would be launched
 aifx agent run codex -- exec "explain this repo"
 aifx config explain               # where each value comes from
+aifx mcp search create ticket     # find a tool on any MCP server
 ```
 
 See [docs/configuration.md](docs/configuration.md) for the file format, and
-[docs/marketplaces.md](docs/marketplaces.md) for skills and plugins.
+[docs/marketplaces.md](docs/marketplaces.md) for skills and plugins, and
+[docs/mcp.md](docs/mcp.md) for MCP.
 
 ## Files
 

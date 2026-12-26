@@ -13,6 +13,8 @@ pub enum Code {
     Conflict = 5,
     Auth = 6,
     Unavailable = 7,
+    ToolError = 8,
+    Protocol = 9,
     Interrupted = 130,
 }
 
@@ -28,6 +30,8 @@ impl Code {
             Code::Conflict => "conflict",
             Code::Auth => "auth",
             Code::Unavailable => "unavailable",
+            Code::ToolError => "tool_error",
+            Code::Protocol => "protocol",
             Code::Interrupted => "interrupted",
         }
     }
@@ -71,6 +75,8 @@ mod tests {
             (Code::Conflict, 5),
             (Code::Auth, 6),
             (Code::Unavailable, 7),
+            (Code::ToolError, 8),
+            (Code::Protocol, 9),
             (Code::Interrupted, 130),
         ];
         for (code, number) in all {

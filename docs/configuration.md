@@ -19,7 +19,9 @@ agents:
 or `-c key=value` for Codex). It does not edit the agents' own configuration files.
 
 `plugins` and `skills` are installed as described in [marketplaces.md](marketplaces.md).
-`mcp.servers`, `persona` and `telemetry.enabled` are read and merged, but not applied yet.
+`mcp` is described in [mcp.md](mcp.md). A server definition with a `command` or `url` replaces the
+whole definition from a lower layer. `persona` and `telemetry.enabled` are read and merged, but not
+applied yet.
 
 ## Layers
 
@@ -50,7 +52,7 @@ layers:
 ## Merge rules
 
 - A higher layer replaces single values; maps merge key by key; lists inside `settings` are replaced.
-- `plugins`, `skills` and `mcp.servers` add up, matched by `id`.
+- `plugins`, `skills`, `mcp.servers` and `mcp.gateways` add up, matched by `id`.
 - `disabled: true` removes an inherited skill or server. A plugin declared by an organization,
   team, repository or directory layer cannot be removed.
 - A repository or directory layer cannot enable telemetry.

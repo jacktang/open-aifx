@@ -154,6 +154,12 @@ fn check(layer: &Layer) -> Result<(), Error> {
     if layer.kind != Kind::User && (sources.organization.is_some() || sources.team.is_some()) {
         return fail("`layers` is only allowed in the user configuration".into());
     }
+    for server in &layer.doc.mcp.servers {
+        crate::mcp::check_server(server).map_err(|e| config_error(&layer.source, e))?;
+    }
+    for gateway in &layer.doc.mcp.gateways {
+        crate::mcp::check_gateway(gateway).map_err(|e| config_error(&layer.source, e))?;
+    }
     if let Some(id) = layer
         .doc
         .agents
@@ -234,6 +240,21 @@ pub fn with_file(
     Ok(layers)
 }
 
+/// A parse error quotes a value of the wrong type, which may be a credential.
+fn hide_values(message: &str) -> String {
+    let Some((before, after)) = message.split_once("string \"") else {
+        return message.to_string();
+    };
+    let mut escaped = false;
+    let end = after.char_indices().find(|(_, c)| {
+        let closes = *c == '"' && !escaped;
+        escaped = *c == '\\' && !escaped;
+        closes
+    });
+    let rest = end.map_or("", |(i, _)| &after[i + 1..]);
+    format!("{before}a string{}", hide_values(rest))
+}
+
 fn required(kind: Kind, path: &Path) -> Result<Layer, Error> {
     read(kind, path)?.ok_or_else(|| config_error(&path.display().to_string(), "file not found"))
 }
@@ -242,7 +263,8 @@ fn parse(kind: Kind, source: String, path: Option<PathBuf>, text: String) -> Res
     if text.len() as u64 > MAX_SIZE {
         return Err(config_error(&source, "larger than 1 MiB"));
     }
-    let doc = serde_yaml_ng::from_str(&text).map_err(|e| config_error(&source, e))?;
+    let doc = serde_yaml_ng::from_str(&text)
+        .map_err(|e| config_error(&source, hide_values(&e.to_string())))?;
     Ok(Layer {
         kind,
         hash: sha256(text.as_bytes()),

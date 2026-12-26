@@ -34,17 +34,30 @@ struct PackagesFile {
     plugins: Vec<crate::config::schema::Package>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skills: Vec<crate::config::schema::Package>,
+    #[serde(skip_serializing_if = "McpSection::is_empty")]
+    mcp: McpSection,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct McpSection {
+    pub servers: Vec<crate::config::schema::Server>,
+}
+
+impl McpSection {
+    fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
 }
 
 /// The `packages.yaml` of one scope, which aifx owns.
-struct Declarations {
+pub(super) struct Declarations {
     scope: Scope,
-    path: PathBuf,
+    pub path: PathBuf,
     file: PackagesFile,
 }
 
 impl Declarations {
-    fn open(workspace: &Workspace, scope: Scope) -> Result<Declarations, Error> {
+    pub fn open(workspace: &Workspace, scope: Scope) -> Result<Declarations, Error> {
         let path = match scope {
             Scope::User => workspace.ctx.dirs.config.join(PACKAGES),
             Scope::Project => workspace.project_base().join(".aifx").join(PACKAGES),
@@ -53,6 +66,7 @@ impl Declarations {
             version: 1,
             plugins: Vec::new(),
             skills: Vec::new(),
+            mcp: McpSection::default(),
         };
         if let Some(layer) = workspace
             .layers
@@ -62,7 +76,8 @@ impl Declarations {
             let doc: config::schema::Document =
                 serde_yaml_ng::from_str(&layer.text).map_err(|e| config_error(&layer.source, e))?;
             let extra = !doc.agents.is_empty()
-                || !doc.mcp.servers.is_empty()
+                || !doc.mcp.gateways.is_empty()
+                || doc.mcp.servers.iter().any(|s| s.disabled)
                 || !doc.marketplaces.is_empty()
                 || doc.persona.is_some()
                 || doc.telemetry.enabled.is_some()
@@ -75,8 +90,13 @@ impl Declarations {
             }
             file.plugins = doc.plugins;
             file.skills = doc.skills;
+            file.mcp.servers = doc.mcp.servers;
         }
         Ok(Declarations { scope, path, file })
+    }
+
+    pub fn servers(&mut self) -> &mut Vec<crate::config::schema::Server> {
+        &mut self.file.mcp.servers
     }
 
     fn list(&mut self, kind: Kind) -> &mut Vec<crate::config::schema::Package> {
@@ -86,15 +106,15 @@ impl Declarations {
         }
     }
 
-    fn text(&self) -> Result<String, Error> {
+    pub fn text(&self) -> Result<String, Error> {
         let yaml = serde_yaml_ng::to_string(&self.file)
             .map_err(|e| Error::new(Code::Failure, e.to_string()))?;
         Ok(format!(
-            "# Managed by `aifx skill` and `aifx plugin`.\n{yaml}"
+            "# Managed by `aifx skill`, `aifx plugin` and `aifx mcp`.\n{yaml}"
         ))
     }
 
-    fn layer(&self) -> config::Kind {
+    pub fn layer(&self) -> config::Kind {
         match self.scope {
             Scope::User => config::Kind::User,
             Scope::Project => config::Kind::Repository,
@@ -137,7 +157,7 @@ fn closure(workspace: &Workspace, kind: Kind, name: &str) -> BTreeSet<(Kind, Str
 
 /// Changing a project's files means approving what is already in them.
 /// Returns the approvals to record.
-fn require_trust(
+pub(super) fn require_trust(
     workspace: &mut Workspace,
     scope: Scope,
     trust: bool,

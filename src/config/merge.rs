@@ -35,6 +35,7 @@ pub struct Resolved {
     pub plugins: Vec<Item>,
     pub skills: Vec<Item>,
     pub servers: Vec<Item>,
+    pub gateways: Vec<Item>,
     /// Marketplaces declared by layers, by name.
     pub marketplaces: BTreeMap<String, (Kind, crate::packages::Origin)>,
     pub warnings: Vec<String>,
@@ -68,9 +69,13 @@ impl Resolved {
                 root.insert(key.into(), specs(items));
             }
         }
-        if !self.servers.is_empty() {
-            let mut mcp = Map::new();
-            mcp.insert("servers".into(), specs(&self.servers));
+        let mut mcp = Map::new();
+        for (key, items) in [("servers", &self.servers), ("gateways", &self.gateways)] {
+            if !items.is_empty() {
+                mcp.insert(key.into(), specs(items));
+            }
+        }
+        if !mcp.is_empty() {
             root.insert("mcp".into(), mcp.into());
         }
         root.into()
@@ -202,6 +207,11 @@ pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Resolved {
         }
         for s in &doc.mcp.servers {
             let spec = serde_json::to_value(s).unwrap_or_default();
+            // A new definition replaces the old one whole. Merging fields would let one
+            // layer send another layer's credentials somewhere else.
+            if s.command.is_some() || s.url.is_some() {
+                out.servers.retain(|i| i.id != s.id);
+            }
             apply(
                 &mut out.servers,
                 &mut out.warnings,
@@ -209,6 +219,19 @@ pub fn merge<'a>(layers: impl IntoIterator<Item = &'a Layer>) -> Resolved {
                 &s.id,
                 spec,
                 s.disabled,
+                false,
+            );
+        }
+        for g in &doc.mcp.gateways {
+            let spec = serde_json::to_value(g).unwrap_or_default();
+            out.gateways.retain(|i| i.id != g.id);
+            apply(
+                &mut out.gateways,
+                &mut out.warnings,
+                layer,
+                &g.id,
+                spec,
+                false,
                 false,
             );
         }

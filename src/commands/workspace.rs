@@ -9,7 +9,8 @@ use crate::config::{
 use crate::exit::{Code, Error};
 use crate::fsutil::{Transaction, sha256};
 use crate::packages::{
-    self, Change, Fresh, Kind, Lock, Origin, Placement, Prune, Registry, Request, Resolution,
+    self, Change, File, Fresh, Kind, Lock, Locked, Origin, Package, Payload, Placement, Prune,
+    Registry, Request, Resolution,
 };
 
 /// A project file that needs approval before it is acted on.
@@ -236,6 +237,16 @@ impl Workspace {
         Ok(plan)
     }
 
+    /// Whether trusted configuration declares MCP servers, at home or in the project.
+    pub fn declares_mcp(&self, project: bool) -> bool {
+        let resolved = merge(
+            self.layers
+                .iter()
+                .filter(|l| l.trusted && l.kind.is_project() == project),
+        );
+        !resolved.servers.is_empty() || !resolved.gateways.is_empty()
+    }
+
     /// Places the planned skills and records the user lock, as part of `tx`.
     /// `dropped` names project skills to remove. Others that are not in the plan stay,
     /// because they may be declared in a directory that was not read this time.
@@ -263,7 +274,26 @@ impl Workspace {
             project: true,
         };
 
-        let skills: Vec<_> = plan.home.skills().collect();
+        let mut skills: Vec<_> = plan.home.skills().collect();
+        // Agents need to be told that `aifx mcp` exists. It goes where nobody else's
+        // skill is, and never stands in the way of a command.
+        let mut warnings = Vec::new();
+        let guide_in_home = self.declares_mcp(false);
+        let guide_at = if guide_in_home { &home } else { &project };
+        let mut guide = mcp_skill()?;
+        let free = packages::free_agents(&self.ctx.dirs, guide_at, &guide)?;
+        let wanted = guide_in_home || self.declares_mcp(true);
+        if wanted && free.len() < crate::agents::AGENTS.len() {
+            warnings.push(format!(
+                "a `{MCP_SKILL}` skill that aifx did not write is in the way; it is left as it is"
+            ));
+        }
+        let usable = wanted && !free.is_empty();
+        guide.locked.agents = free.into_iter().map(String::from).collect();
+        let taken = plan.home.skills().any(|p| p.locked.id == MCP_SKILL);
+        if usable && guide_in_home && !taken {
+            skills.push(&guide);
+        }
         let mut changes = vec![packages::place(
             &self.ctx.dirs,
             tx,
@@ -271,8 +301,7 @@ impl Workspace {
             &skills,
             Prune::All,
         )?];
-        let mut warnings = Vec::new();
-        let local: Vec<_> = plan
+        let mut local: Vec<_> = plan
             .project
             .skills()
             .filter(|p| {
@@ -290,6 +319,11 @@ impl Workspace {
                 }
             })
             .collect();
+        // A project copy is removed only by `mcp remove`: what this run read may not be
+        // everything the project declares.
+        if usable && !guide_in_home && !taken {
+            local.push(&guide);
+        }
         if !same_dir(&project.base, &home.base) {
             changes.push(packages::place(
                 &self.ctx.dirs,
@@ -298,7 +332,7 @@ impl Workspace {
                 &local,
                 Prune::Only(dropped),
             )?);
-        } else if !local.is_empty() {
+        } else if local.iter().any(|p| p.locked.id != MCP_SKILL) {
             return Err(home_is_project());
         }
 
@@ -312,6 +346,34 @@ impl Workspace {
             warnings,
         })
     }
+}
+
+pub const MCP_SKILL: &str = "aifx-mcp";
+
+/// The skill built into aifx. It is not a marketplace package and is not locked.
+fn mcp_skill() -> Result<Package, Error> {
+    let file = File {
+        path: "SKILL.md".into(),
+        data: include_bytes!("../mcp/SKILL.md").to_vec(),
+        executable: false,
+    };
+    let payload = Payload::new(vec![file], MCP_SKILL)?;
+    Ok(Package {
+        locked: Locked {
+            kind: Kind::Skill,
+            id: MCP_SKILL.into(),
+            version: semver::Version::new(1, 0, 0),
+            marketplace: "aifx".into(),
+            source: Origin::Path(PathBuf::from("/")),
+            rev: None,
+            path: String::new(),
+            checksum: payload.checksum(),
+            agents: Vec::new(),
+        },
+        payload,
+        permissions: Vec::new(),
+        description: String::new(),
+    })
 }
 
 pub struct Applied {

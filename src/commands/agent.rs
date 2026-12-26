@@ -93,8 +93,13 @@ pub fn run(io: &mut Io, options: RunOptions) -> Result<(), Error> {
     let args = agent.render(model, &resolved.below(&["agents", id, "settings"]))?;
 
     warn(io, &resolved);
-    if !resolved.servers.is_empty() || resolved.get(&["persona"]).is_some() {
-        io.note("warning: MCP servers and personas are not applied yet");
+    if !resolved.servers.is_empty() {
+        io.note(
+            "MCP servers are used through `aifx mcp`; they are not added to the agent itself yet",
+        );
+    }
+    if resolved.get(&["persona"]).is_some() {
+        io.note("warning: personas are not applied yet");
     }
     let plan = workspace.plan(!pending_trust, &Renew::default())?;
     let skills: Vec<String> = plan
