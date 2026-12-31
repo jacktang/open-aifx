@@ -71,7 +71,8 @@ reaches it. Gateway servers are never added.
 Each entry runs `aifx __mcp <name>`, so URLs, headers and secrets stay in `aifx` configuration.
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured.
 
-- Only the entries `aifx` wrote are changed or removed. An entry of the same name that you wrote,
+- Only the text of the entries `aifx` wrote is changed or removed, and a file that `aifx` did not
+  create is never deleted. An entry of the same name that you wrote,
   or edited, is left alone with a warning.
 - `aifx doctor` shows each entry and what stops a server from starting. `aifx doctor --repair`
   writes missing and outdated entries.

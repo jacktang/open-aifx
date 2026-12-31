@@ -631,3 +631,99 @@ fn the_proxy_serves_stdio_and_http_servers() {
     );
     assert_eq!(exit(&sandbox.run(&["__mcp", "theirs"])), 4);
 }
+
+#[test]
+fn files_aifx_did_not_make_are_never_removed() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let run = |args: &[&str]| {
+        let out = sandbox.run_with(args, &env);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let link = |name: &str, target: &str| {
+        let link = sandbox.root.join("home").join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    };
+    sandbox.write("home/dot/claude.json", "{\"mcpServers\":{}}");
+    link(".claude.json", "dot/claude.json");
+    // Dangling: nothing is at the other end yet.
+    link(".codex/config.toml", "../dot/config.toml");
+    fs::create_dir_all(sandbox.root.join("home/dot")).unwrap();
+    let mock = mock();
+    for _ in 0..2 {
+        run(&["mcp", "add", "t", "--", &mock]);
+        assert!(read(&sandbox, "home/dot/config.toml").contains("mcp_servers.t"));
+        run(&["mcp", "remove", "t"]);
+        assert!(sandbox.exists("home/dot/claude.json"));
+        for name in [".claude.json", ".codex/config.toml"] {
+            let meta = fs::symlink_metadata(sandbox.root.join("home").join(name)).unwrap();
+            assert!(meta.is_symlink(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn removing_a_personal_server_leaves_the_project_alone() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let mock = mock();
+    for scope in ["project", "user"] {
+        let out = sandbox.run_with(
+            &["mcp", "add", "t", "--scope", scope, "--trust", "--", &mock],
+            &env,
+        );
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    // Changed by someone else, so no longer trusted.
+    let yaml = read(&sandbox, "project/.aifx/packages.yaml") + "# edited\n";
+    sandbox.write("project/.aifx/packages.yaml", &yaml);
+    let before = read(&sandbox, "project/.mcp.json");
+    let out = sandbox.run_with(&["mcp", "remove", "t", "--scope", "user"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read(&sandbox, "project/.mcp.json"), before);
+    assert!(sandbox.exists("project/.codex/config.toml"));
+}
+
+#[test]
+fn the_proxy_renews_a_session_and_does_not_outlive_the_agent() {
+    use serde_json::json;
+    let server = HttpServer::start(&["--legacy", "--sessions"], None);
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["mcp", "add", "web", "--url", &format!("{}/mcp", server.url)]);
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "echo", "arguments": {"message": "again"}}}),
+    ];
+    let replies = converse(&sandbox, &["__mcp", "web"], &requests, &[]);
+    assert_eq!(
+        replies[1]["result"]["content"][0]["text"], "again",
+        "{replies:?}"
+    );
+
+    // A server that accepts and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", silent.local_addr().unwrap());
+    sandbox.ok(&["mcp", "add", "silent", "--url", &url]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aifx"))
+        .args(["__mcp", "silent"])
+        .env_clear()
+        .env("HOME", sandbox.root.join("home"))
+        .current_dir(sandbox.root.join("project"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        format!("{request}\n").as_bytes(),
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    child.wait().unwrap();
+    assert!(start.elapsed().as_secs() < 30);
+}

@@ -167,6 +167,10 @@ impl Http {
         if status == 401 || status == 403 {
             return Err(fatal(status_error(&self.url, status)));
         }
+        // With a session, this means the server has forgotten it.
+        if status == 404 && self.session.is_some() {
+            return Err(Failure::Status(status, status_error(&self.url, status)));
+        }
         let Some(id) = id else {
             return if (200..300).contains(&status) {
                 Ok(Value::Null)

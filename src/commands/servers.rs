@@ -204,9 +204,9 @@ fn one(
             done.warnings.push(e.message);
             return Ok(());
         }
-    } else if let Ok(real) = path.canonicalize() {
+    } else {
         // Home files are often links into a dotfiles directory; edit what they point at.
-        path = real;
+        path = follow(path);
     }
     let owned = ledger.entry_names(&path);
     if wanted.is_empty() && owned.is_empty() {
@@ -266,7 +266,10 @@ fn one(
                 path.display()
             )),
             State::Missing if tx.is_some() => {
-                document.set(name, &entry);
+                if let Err(why) = document.set(name, &entry) {
+                    done.warnings.push(format!("{}: {why}", path.display()));
+                    continue;
+                }
                 ledger.claim_entry(&path, name, hash(&entry));
                 changed = true;
                 done.installations
@@ -292,7 +295,10 @@ fn one(
                     done.installations.push(installation(&name, State::Stale));
                     continue;
                 }
-                document.remove(&name);
+                if let Err(why) = document.remove(&name) {
+                    done.warnings.push(format!("{}: {why}", path.display()));
+                    continue;
+                }
                 changed = true;
             }
             Some(_) => done.warnings.push(format!(
@@ -307,13 +313,31 @@ fn one(
     }
 
     if let Some(tx) = tx.filter(|_| changed) {
-        if document.is_empty() {
+        // Only a file aifx made is aifx's to remove.
+        if document.is_empty() && ledger.was_created(&path) {
             tx.remove(&path)?;
+            ledger.set_created(&path, false);
         } else {
             let mode = if project { 0o644 } else { 0o600 };
             tx.write(&path, document.text().as_bytes(), mode)?;
+            if text.is_none() {
+                ledger.set_created(&path, true);
+            }
         }
         done.written.push(path.clone());
     }
     Ok(())
+}
+
+/// Where a chain of links ends, whether or not anything is there yet.
+fn follow(mut path: PathBuf) -> PathBuf {
+    for _ in 0..16 {
+        let Ok(target) = std::fs::read_link(&path) else {
+            break;
+        };
+        path = path
+            .parent()
+            .map_or(target.clone(), |dir| dir.join(&target));
+    }
+    path.canonicalize().unwrap_or(path)
 }

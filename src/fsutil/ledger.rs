@@ -1,7 +1,7 @@
 //! Records which files aifx created, so that it only changes or removes its own.
 //! Ownership of blocks inside a user's file arrives with the agent adapters (M1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,9 @@ pub struct Ledger {
     /// each by file and name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     entries: BTreeMap<PathBuf, BTreeMap<String, String>>,
+    /// Files with such entries that did not exist before, and so may be removed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    created: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -51,6 +54,7 @@ impl Ledger {
                 version: VERSION,
                 files: BTreeMap::new(),
                 entries: BTreeMap::new(),
+                created: BTreeSet::new(),
             },
             Err(e) => return Err(io_error(path)(e)),
         };
@@ -89,6 +93,18 @@ impl Ledger {
 
     pub fn release(&mut self, path: &Path) {
         self.files.remove(path);
+    }
+
+    pub fn set_created(&mut self, path: &Path, created: bool) {
+        if created {
+            self.created.insert(path.to_path_buf());
+        } else {
+            self.created.remove(path);
+        }
+    }
+
+    pub fn was_created(&self, path: &Path) -> bool {
+        self.created.contains(path)
     }
 
     pub fn entry_hash(&self, path: &Path, name: &str) -> Option<String> {

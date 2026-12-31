@@ -6,6 +6,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 
@@ -117,6 +118,26 @@ fn serve(mut stream: TcpStream, legacy: bool, port: u16) -> Option<()> {
     if legacy && method == "server/discover" {
         respond(&mut stream, "400 Bad Request", "{}");
         return Some(());
+    }
+    // `--sessions`: the first session is forgotten at its first tool call.
+    static OPENED: AtomicU32 = AtomicU32::new(0);
+    if std::env::args().any(|a| a == "--sessions") {
+        if method == "initialize" {
+            let session = OPENED.fetch_add(1, Ordering::SeqCst) + 1;
+            let body = answer(&message, legacy)?.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return Some(());
+        }
+        let current = OPENED.load(Ordering::SeqCst).to_string();
+        let stale = header("mcp-session-id") != Some(current.as_str());
+        if stale || (method == "tools/call" && current == "1") {
+            respond(&mut stream, "404 Not Found", "{}");
+            return Some(());
+        }
     }
     match answer(&message, legacy) {
         Some(response) => respond(&mut stream, "200 OK", &response.to_string()),

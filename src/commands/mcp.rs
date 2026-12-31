@@ -383,7 +383,11 @@ fn save(
             &mut tx,
             &plan,
             &dropped,
-            &removed.map(String::from).into_iter().collect::<Vec<_>>(),
+            &removed
+                .filter(|_| project)
+                .map(String::from)
+                .into_iter()
+                .collect::<Vec<_>>(),
         )?;
         if project {
             let mut trusted = approved;
