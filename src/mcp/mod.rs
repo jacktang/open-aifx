@@ -1,5 +1,6 @@
 //! A client for the Model Context Protocol, and the catalog of servers it talks to.
 
+mod bridge;
 mod catalog;
 mod client;
 mod http;
@@ -7,6 +8,7 @@ mod secrets;
 mod stdio;
 mod validate;
 
+pub use bridge::serve;
 pub use catalog::{Catalog, Entry, Target, check_gateway, check_server};
 pub use client::{Client, Tool};
 pub use validate::{build_arguments, validate};

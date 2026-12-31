@@ -2,6 +2,7 @@
 
 mod claude_code;
 mod codex;
+pub mod mcp_config;
 
 use std::env;
 use std::ffi::OsString;
@@ -29,7 +30,7 @@ const CURRENT: Capabilities = Capabilities {
     supports_model: true,
     supports_settings: true,
     supports_skills: true,
-    supports_mcp: false,
+    supports_mcp: true,
     supports_hooks: false,
     supports_personas: false,
 };

@@ -16,7 +16,7 @@ use super::{Io, context};
 use crate::config::{self, TrustStore, merge, schema};
 use crate::exit::{Code, Error};
 use crate::fsutil::{Transaction, sha256, write_file};
-use crate::mcp::{Catalog, Entry, Target, build_arguments, check_server, validate};
+use crate::mcp::{Catalog, Entry, Target, build_arguments, check_server, serve, validate};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -296,6 +296,8 @@ pub struct NewServer {
     pub headers: Vec<String>,
     pub env: Vec<String>,
     pub description: Option<String>,
+    /// Keep it out of the agents' own configuration.
+    pub no_install: bool,
     /// Command and arguments of a stdio server.
     pub command: Vec<String>,
 }
@@ -327,6 +329,7 @@ impl NewServer {
             env: pairs(&self.env, '=', "--env takes NAME=value")?,
             headers: pairs(&self.headers, ':', "--header takes 'Name: value'")?,
             hooks: None,
+            install: self.no_install.then_some(false),
             disabled: false,
         };
         match (&server.command, &server.url) {
@@ -352,7 +355,7 @@ fn save(
     approved: Vec<(PathBuf, String)>,
     options: &Options,
     summary: Value,
-    removing: bool,
+    removed: Option<&str>,
 ) -> Result<(), Error> {
     let project = scope == Scope::Project;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -368,7 +371,7 @@ fn save(
     )?;
     let what = summary.to_string();
     // The project's copy of the built-in skill goes with its last server.
-    let dropped: Vec<String> = (removing && project && !workspace.declares_mcp(true))
+    let dropped: Vec<String> = (removed.is_some() && project && !workspace.declares_mcp(true))
         .then(|| MCP_SKILL.to_string())
         .into_iter()
         .collect();
@@ -376,7 +379,12 @@ fn save(
         let plan = workspace.plan(project, &Default::default())?;
         let mut tx = Transaction::begin(&workspace.ctx.dirs.state)?;
         tx.write(&declarations.path, text.as_bytes(), 0o644)?;
-        let applied = workspace.apply(&mut tx, &plan, &dropped)?;
+        let applied = workspace.apply(
+            &mut tx,
+            &plan,
+            &dropped,
+            &removed.map(String::from).into_iter().collect::<Vec<_>>(),
+        )?;
         if project {
             let mut trusted = approved;
             trusted.push((declarations.path.clone(), sha256(text.as_bytes())));
@@ -418,7 +426,7 @@ pub fn mcp_add(io: &mut Io, server: NewServer, options: Options) -> Result<(), E
         approved,
         &options,
         summary,
-        false,
+        None,
     )
 }
 
@@ -445,7 +453,7 @@ pub fn mcp_remove(io: &mut Io, id: &str, options: Options) -> Result<(), Error> 
             approved,
             &options,
             summary,
-            true,
+            Some(id),
         );
     }
     let resolved = merge(&workspace.layers);
@@ -462,4 +470,20 @@ pub fn mcp_remove(io: &mut Io, id: &str, options: Options) -> Result<(), Error> 
             format!("no MCP server `{id}` was added with aifx here"),
         ),
     })
+}
+
+/// `aifx __mcp`: what the agents' configuration files run. Standard output belongs to the
+/// protocol, so nothing else may be written to it.
+pub fn proxy(name: &str, user: bool) -> Result<(), Error> {
+    let mut ctx = context()?;
+    ctx.skip_project = user;
+    let workspace = Workspace::load(ctx)?;
+    let resolved = merge(workspace.layers.iter().filter(|l| l.trusted));
+    let servers: Vec<_> = resolved
+        .servers
+        .into_iter()
+        .filter(|s| s.id == name)
+        .collect();
+    let catalog = Catalog::load(&servers, &[]);
+    serve(&catalog.find(name)?.target)
 }

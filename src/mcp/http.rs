@@ -11,6 +11,7 @@ use super::client::{Failure, MAX_MESSAGE};
 use super::{auth, protocol, transport};
 use crate::exit::Error;
 
+#[derive(Clone)]
 pub struct Http {
     url: String,
     headers: Vec<(String, String)>,
@@ -124,6 +125,18 @@ impl Http {
         id: Option<&Value>,
         timeout: Duration,
     ) -> Result<Value, Failure> {
+        self.post_with(message, extra, id, timeout, &mut |_| {})
+    }
+
+    /// Like `post`, and hands over whatever else the server sends before the reply.
+    pub fn post_with(
+        &mut self,
+        message: &Value,
+        extra: &[(String, String)],
+        id: Option<&Value>,
+        timeout: Duration,
+        other: &mut dyn FnMut(Value),
+    ) -> Result<Value, Failure> {
         let fatal = |e: Error| Failure::Fatal(e);
         let mut request = agent(&self.url, timeout)
             .post(&self.url)
@@ -163,7 +176,7 @@ impl Http {
         };
         let reader = response.body_mut().as_reader().take(MAX_MESSAGE);
         if (200..300).contains(&status) && stream {
-            return read_events(BufReader::new(reader), id).map_err(fatal);
+            return read_events(BufReader::new(reader), id, other).map_err(fatal);
         }
         let mut body = String::new();
         BufReader::new(reader)
@@ -184,7 +197,11 @@ impl Http {
 }
 
 /// Reads server-sent events until the response to `id`.
-fn read_events(mut reader: impl BufRead, id: &Value) -> Result<Value, Error> {
+fn read_events(
+    mut reader: impl BufRead,
+    id: &Value,
+    other: &mut dyn FnMut(Value),
+) -> Result<Value, Error> {
     let mut data = String::new();
     loop {
         let mut line = String::new();
@@ -200,10 +217,10 @@ fn read_events(mut reader: impl BufRead, id: &Value) -> Result<Value, Error> {
         } else if line.is_empty() && !data.is_empty() {
             let message: Option<Value> = serde_json::from_str(&data).ok();
             data.clear();
-            if let Some(message) = message.filter(|m| m.get("method").is_none())
-                && message.get("id") == Some(id)
-            {
-                return Ok(message);
+            match message {
+                Some(message) if message.get("method").is_some() => other(message),
+                Some(message) if message.get("id") == Some(id) => return Ok(message),
+                _ => {}
             }
         }
         if read == 0 {
@@ -241,8 +258,8 @@ mod tests {
     #[test]
     fn finds_the_response_among_events() {
         let stream = ": keep-alive\n\nevent: message\ndata: {\"method\":\"n\"}\n\ndata: {\"id\":1,\ndata: \"result\":{}}\n\n";
-        let reply = read_events(stream.as_bytes(), &1.into()).unwrap();
+        let reply = read_events(stream.as_bytes(), &1.into(), &mut |_| {}).unwrap();
         assert!(reply.get("result").is_some());
-        assert!(read_events("".as_bytes(), &1.into()).is_err());
+        assert!(read_events("".as_bytes(), &1.into(), &mut |_| {}).is_err());
     }
 }

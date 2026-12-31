@@ -233,7 +233,7 @@ fn commit(
 
     let mut tx = Transaction::begin(&workspace.ctx.dirs.state)?;
     tx.write(&declarations.path, text.as_bytes(), 0o644)?;
-    let applied = workspace.apply(&mut tx, &plan, &dropped)?;
+    let applied = workspace.apply(&mut tx, &plan, &dropped, &[])?;
     for (url, rev) in &renew.fresh {
         tx.write(&rev_file(&workspace.ctx.dirs, url), rev.as_bytes(), 0o600)?;
     }

@@ -1,7 +1,8 @@
 # open-aifx: architecture and design
 
 This document describes how `aifx` is built (milestones M0 to M3a) and how the remaining
-milestones are meant to fit in. Sections 1 to 11 describe code that exists. Sections 12
+milestones are meant to fit in. Sections 1 to 11 describe code that exists, up to M3a plus
+server installation from M3b. Sections 12
 (next milestones) and 13 (telemetry) are **proposals** that have not been built.
 
 Related documents: [requirements](aifx_cli_requirements_spec.md) (§ numbers refer to it),
@@ -19,7 +20,7 @@ a team's shared settings, skills, plugins and MCP tools.
 | Own only what you wrote | A ledger records every placed file; others are never overwritten or removed |
 | All or nothing | Multi-file changes are journalled and rolled back if interrupted |
 | Reproducible | A lock file records each package's version, source, revision and checksum |
-| Configure the run, not the agent | Model and settings are launch arguments; agent config files are not edited |
+| Configure the run, not the agent | Model and settings are launch arguments. Only MCP server entries are written to agent files |
 | No daemon | Each command is a short-lived process; `agent run` replaces itself with the agent |
 | Secrets are references | Configuration holds `${VAR}` or `${keychain:NAME}`, never the value |
 
@@ -170,8 +171,8 @@ An `Agent` is a table of facts plus one `render` function:
 | Personal skills | `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR`) | `~/.agents/skills` |
 | Project skills | `.claude/skills` | `.agents/skills` |
 
-`Capabilities` states what `aifx` can do with an agent today: model, settings and skills, and
-not yet MCP, hooks or personas. Adding an agent means adding one entry to `AGENTS`.
+`Capabilities` states what `aifx` can do with an agent today: model, settings, skills and MCP,
+and not yet hooks or personas. Adding an agent means adding one entry to `AGENTS`.
 
 ### 7.1 `agent run`
 
@@ -277,32 +278,15 @@ tests and a release build on Linux and macOS, and a build with Rust 1.89.
 Nothing here is built. Agent behaviour named below must be checked against the pinned agent
 versions before implementation.
 
-### 12.1 M3b: servers in the agents
+### 12.1 M3b: what is left
 
-The roadmap's exit criterion is that installing an integration configures the agent with no
-further `aifx` command. Launch arguments cannot do that, so M3b has to write agent
-configuration files. This is the first exception to "configure the run, not the agent".
+Installing declared servers into the agents is built; see [MCP](mcp.md#in-the-agents). It
+extends the ledger to **owned entries** (one named server inside a file), registers
+`aifx __mcp <server>` rather than native entries, and is the first exception to "configure the
+run, not the agent". A stdio server replaces the proxy process; HTTP is relayed.
 
-```mermaid
-flowchart LR
-    decl[mcp.servers] --> plan[desired entries]
-    plan --> a1[Claude MCP config]
-    plan --> a2[Codex config.toml]
-    ledger[ledger: owned entries] <--> a1
-    ledger <--> a2
-```
-
-- Extend the ledger from whole files to **owned entries**: one named server inside a file,
-  with the hash of its value. Other content is preserved, including comments.
-- Add an MCP writer to each adapter. Name entries so that they cannot collide with the
-  user's own, and refuse to replace an entry `aifx` does not own.
-- Secrets: agent files cannot express `${keychain:}`. **Recommended:** register
-  `aifx __mcp <server>`, a stdio proxy that resolves the server and its secrets at start.
-  It gives one format for both agents and keeps secrets out of their files; the cost is an
-  extra process. The alternative is native entries with each agent's environment references.
-- Lifecycle (§9.1): `installed`, `configured`, `degraded`; `doctor` compares the desired
-  entries with the files and repairs owned ones.
-- Plugins with MCP servers, refused today, become installable after the same trust prompt.
+Still to do: **plugins that declare MCP servers**. A plugin's server can run any command, so
+adding or updating such a plugin should show the commands and ask.
 
 ### 12.2 M3c and M3d: hooks and skill tracing
 
@@ -319,7 +303,7 @@ These are the collection side of telemetry, described in [section 13](#13-teleme
 ## 13. Telemetry
 
 **Status:** not built. Today `telemetry.enabled` is only read and merged: nothing is
-collected, stored or sent. This section covers spec §9.2, §9.3, §10 and FR-012/013.
+collected, stored or sent, and `aifx status` still reports it as off unless set. This section covers spec §9.2, §9.3, §10 and FR-012/013.
 
 ### 13.1 Goals
 
@@ -344,7 +328,7 @@ flowchart LR
     own --> build
     hooks --> build
     otlp --> build
-    build -->|if enabled| store
+    build -->|unless off| store
     store --> send
     send -->|if an endpoint is set| remote
 ```
@@ -368,7 +352,7 @@ see it end unless it supervises the session (13.4).
 | Field | Notes |
 |---|---|
 | `schema_version`, `event_id`, `event_type`, `timestamp` | Always present; time is UTC |
-| `installation_id` | Random, created when telemetry is first enabled |
+| `installation_id` | Random, created with the first event |
 | `agent_id`, `agent_version` | `mcp call` learns the agent from `AIFX_AGENT` |
 | `session_id`, `turn_id` | Opaque values from the agent, where it gives them |
 | `project_id` | Hash of the project root, keyed with a local secret |
@@ -398,8 +382,8 @@ arrive with an MCP integration, and with `skill add` or `plugin add` when teleme
 the session, `agent run` listens on a loopback port, points Codex's OpenTelemetry log at it,
 keeps only skill events, and drops user and account IDs. It never replaces an exporter the
 user already configured. Because the listener must outlive the launch, `agent run` would
-start Codex as a child and forward signals and the exit status, but only when telemetry is
-on. Sessions started without `aifx agent run` are not traced.
+start Codex as a child and forward signals and the exit status, when telemetry is on, which
+is the default. Sessions started without `aifx agent run` are not traced.
 
 **Duplicates.** Events are deduplicated on session, turn, skill and invocation type. If M3b
 routes servers through `aifx __mcp`, that proxy also sees every call; exactly one of the
@@ -407,11 +391,13 @@ proxy and the hook may record it (see open questions).
 
 ### 13.5 Consent, configuration and storage
 
-- **Off by default.** While off: no events, no identifiers, no receiver. Installed hooks run
-  and record nothing.
-- Opting in shows the fields first. A repository cannot opt you in.
-  *Gap to fix in M3c:* today the rule covers repository and directory files but not an
-  approved `config.local.yaml`.
+- **On by default** (decided; this departs from spec §10.2 and FR-012, which are unchanged).
+  Events stay on your machine: nothing is sent unless an endpoint is configured.
+- On first use `aifx` says that telemetry is on, lists the fields and how to turn it off,
+  before recording anything.
+- While off: no events, no identifiers, no receiver. Installed hooks run and record nothing.
+- A project may turn it off, never on again. *Gap to fix in M3c:* today an approved
+  `config.local.yaml` can turn it back on.
 - **Organization management** (§10.2) needs a new setting that lower layers cannot override.
   Today the user layer always wins.
 - **Local-only mode:** enabled with no endpoint.
@@ -450,16 +436,24 @@ export error and missing hooks, never secrets. Tests: recorded payloads from bot
 marker strings in prompts and arguments that must never reach the store, off means no files,
 a dead endpoint, hook timing, and duplicate events.
 
-## 14. Open questions
+## 14. Decisions and open questions
+
+Decided:
+
+| Topic | Decision |
+|---|---|
+| MCP entries in agents | Run `aifx __mcp`; scope follows the declaration |
+| Telemetry default | On, stored locally; sent only to a configured endpoint |
+| Organization control | May force telemetry on or off with a managed setting |
+| Retention | 30 days and 10 MB, configurable downwards |
+| Commands | `aifx telemetry status / show / enable / disable / purge` |
+| MCP events | Recorded by the proxy, not by agent hooks. The stdio proxy must then relay instead of replacing itself |
+| Codex receiver | `agent run` supervises Codex while telemetry is on |
+
+Open:
 
 | # | Question | Recommendation | Needed by |
 |---|---|---|---|
-| 1 | Proxy or native MCP entries in the agents? | Proxy | M3b |
-| 2 | Write entries at user scope, project scope or both? | Follow the scope of the declaration | M3b |
-| 3 | With a proxy, record MCP events there or in hooks? | Proxy: one collector for both agents, no hook trust step | M3c |
-| 4 | Supervise Codex for the receiver instead of `exec`? | Yes, only when telemetry is on | M3d |
-| 5 | Can an organization force telemetry on or off? | Yes, through an explicit managed setting | M3c |
-| 6 | Retention of 30 days and 10 MB? | Start there, configurable downwards | M3c |
-| 7 | Add `aifx telemetry` commands? | Yes; §10.2 needs purge | M3c |
-| 8 | Keep connections open between `mcp call`s? | No daemon until startup time proves a problem | later |
-| 9 | Update spec §4.3 for skill-only hooks? | Yes, it was approved and the file is unchanged | M3c |
+| 1 | Ask before a plugin's MCP server is installed? | Yes, showing its command | M3b |
+| 2 | Keep connections open between `mcp call`s? | No daemon until startup time proves a problem | later |
+| 3 | Update spec §4.3 and §10.2 to match the decisions? | Yes | M3c |
