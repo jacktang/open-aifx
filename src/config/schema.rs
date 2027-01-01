@@ -89,6 +89,9 @@ pub struct Server {
     pub headers: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hooks: Option<BTreeMap<String, bool>>,
+    /// `false` keeps the server out of the agents; it is then used through `aifx mcp` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<bool>,
     #[serde(default, skip_serializing)]
     pub disabled: bool,
 }

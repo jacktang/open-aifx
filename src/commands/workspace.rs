@@ -7,6 +7,7 @@ use crate::config::{
     Context, Item, Layer, bare, config_error, merge, project_root, reject_symlinks,
 };
 use crate::exit::{Code, Error};
+use crate::fsutil::Ledger;
 use crate::fsutil::{Transaction, sha256};
 use crate::packages::{
     self, Change, File, Fresh, Kind, Lock, Locked, Origin, Package, Payload, Placement, Prune,
@@ -255,6 +256,7 @@ impl Workspace {
         tx: &mut Transaction,
         plan: &Plan,
         dropped: &[String],
+        dropped_servers: &[String],
     ) -> Result<Applied, Error> {
         let store = self.ctx.dirs.data.join("packages");
         for package in plan.home.packages.iter().chain(&plan.project.packages) {
@@ -341,8 +343,22 @@ impl Workspace {
             write_lock(tx, &self.user_lock_path(), &lock)?;
         }
         warnings.extend(changes.iter().flat_map(|c| c.warnings.clone()));
+
+        // Loaded again, because placing skills has just saved it.
+        let ledger_path = packages::ledger_path(&self.ctx.dirs);
+        let mut ledger = Ledger::load(&ledger_path)?;
+        let servers = super::servers::sync(
+            self,
+            &home.base,
+            &mut ledger,
+            Some(&mut *tx),
+            dropped_servers,
+        )?;
+        ledger.save(tx, &ledger_path)?;
+        warnings.extend(servers.warnings);
         Ok(Applied {
             changes: vec![home, project].into_iter().zip(changes).collect(),
+            servers: servers.written,
             warnings,
         })
     }
@@ -378,12 +394,15 @@ fn mcp_skill() -> Result<Package, Error> {
 
 pub struct Applied {
     changes: Vec<(Placement, Change)>,
+    /// Agent configuration files whose MCP entries changed.
+    servers: Vec<PathBuf>,
     pub warnings: Vec<String>,
 }
 
 impl Applied {
     pub fn written(&self) -> impl Iterator<Item = &PathBuf> {
-        self.changes.iter().flat_map(|(_, c)| &c.written)
+        let skills = self.changes.iter().flat_map(|(_, c)| &c.written);
+        skills.chain(&self.servers)
     }
 
     pub fn removed(&self) -> impl Iterator<Item = &PathBuf> {

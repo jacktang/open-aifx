@@ -33,7 +33,7 @@ pub struct Change {
     pub warnings: Vec<String>,
 }
 
-fn ledger_path(dirs: &Dirs) -> PathBuf {
+pub fn ledger_path(dirs: &Dirs) -> PathBuf {
     dirs.data.join("ledger.json")
 }
 

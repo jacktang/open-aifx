@@ -259,7 +259,9 @@ fn entry(item: &Item) -> Result<Entry, String> {
     })
 }
 
-fn expand_all(values: &BTreeMap<String, String>) -> Result<Vec<(String, String)>, Error> {
+pub(super) fn expand_all(
+    values: &BTreeMap<String, String>,
+) -> Result<Vec<(String, String)>, Error> {
     values
         .iter()
         .map(|(k, v)| Ok((k.clone(), expand(v)?)))

@@ -421,3 +421,309 @@ fn config_errors_do_not_quote_values_and_output_is_private() {
     assert_eq!(exit(&out), 3);
     assert!(!stderr(&out).contains("sk-secret"), "{}", stderr(&out));
 }
+
+/// A fake `claude` and `codex` on PATH, so that both count as installed.
+fn with_agents(sandbox: &Sandbox) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    for agent in ["claude", "codex"] {
+        sandbox.write(&format!("bin/{agent}"), "#!/bin/sh\necho 9.9.9\n");
+        let path = sandbox.root.join("bin").join(agent);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    format!("{}:/usr/bin:/bin", sandbox.root.join("bin").display())
+}
+
+fn read(sandbox: &Sandbox, path: &str) -> String {
+    fs::read_to_string(sandbox.root.join(path)).unwrap()
+}
+
+#[test]
+fn adding_a_server_configures_both_agents_and_keeps_what_is_there() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let claude = r#"{"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}}"#;
+    let codex = "# mine\nmodel = \"m\"\n";
+    sandbox.write("home/.claude.json", claude);
+    sandbox.write("home/.codex/config.toml", codex);
+    let mock = mock();
+    let out = sandbox.run_with(
+        &[
+            "mcp",
+            "add",
+            "tickets",
+            "--env",
+            "A_TOKEN=${TOKEN}",
+            "--",
+            &mock,
+        ],
+        &env,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let json: Value = serde_json::from_str(&read(&sandbox, "home/.claude.json")).unwrap();
+    assert_eq!(json["numStartups"], 3);
+    assert_eq!(json["mcpServers"]["mine"]["command"], "x");
+    let entry = &json["mcpServers"]["tickets"];
+    assert_eq!(
+        entry["args"],
+        serde_json::json!(["__mcp", "--user", "tickets"])
+    );
+    assert!(entry["command"].as_str().unwrap().ends_with("aifx"));
+    let toml = read(&sandbox, "home/.codex/config.toml");
+    assert!(toml.starts_with(codex), "{toml}");
+    assert!(
+        toml.contains("[mcp_servers.tickets]") && toml.contains("\"TOKEN\""),
+        "{toml}"
+    );
+    assert!(!toml.contains("A_TOKEN"), "{toml}");
+
+    let out = sandbox.run_with(&["mcp", "remove", "tickets"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read(&sandbox, "home/.codex/config.toml"), codex);
+    let json: Value = serde_json::from_str(&read(&sandbox, "home/.claude.json")).unwrap();
+    assert!(json["mcpServers"].get("tickets").is_none());
+    assert_eq!(json["mcpServers"]["mine"]["command"], "x");
+}
+
+#[test]
+fn foreign_and_edited_entries_are_left_alone_and_missing_ones_repaired() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let theirs = "[mcp_servers.tickets]\ncommand = \"theirs\"\n";
+    sandbox.write("home/.codex/config.toml", theirs);
+    let mock = mock();
+    let out = sandbox.run_with(&["mcp", "add", "tickets", "--", &mock], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("left as it is"), "{}", stderr(&out));
+    assert_eq!(read(&sandbox, "home/.codex/config.toml"), theirs);
+
+    fs::remove_file(sandbox.root.join("home/.claude.json")).unwrap();
+    let out = sandbox.run_with(&["doctor"], &env);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("tickets for claude: missing"), "{text}");
+    let out = sandbox.run_with(&["doctor", "--repair"], &env);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("tickets for claude: configured"), "{text}");
+    assert!(sandbox.exists("home/.claude.json"));
+
+    // A file aifx cannot read is not rewritten.
+    sandbox.write("home/.claude.json", "{ broken");
+    let out = sandbox.run_with(&["mcp", "add", "more", "--", &mock], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read(&sandbox, "home/.claude.json"), "{ broken");
+}
+
+#[test]
+fn project_servers_go_into_project_files_and_no_install_stays_out() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let mock = mock();
+    for args in [
+        &[
+            "mcp", "add", "shared", "--scope", "project", "--trust", "--", &mock,
+        ][..],
+        &["mcp", "add", "quiet", "--no-install", "--", &mock][..],
+    ] {
+        let out = sandbox.run_with(args, &env);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let json = read(&sandbox, "project/.mcp.json");
+    assert!(json.contains(r#""command": "aifx""#), "{json}");
+    assert!(read(&sandbox, "project/.codex/config.toml").contains("[mcp_servers.shared]"));
+    assert!(!sandbox.exists("home/.claude.json"));
+    assert!(sandbox.ok(&["mcp", "list"]).contains("quiet"));
+    let out = sandbox.run_with(&["mcp", "remove", "shared"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!sandbox.exists("project/.mcp.json"));
+    assert!(!sandbox.exists("project/.codex/config.toml"));
+}
+
+/// What an agent does with the entry: start it and speak MCP over its standard streams.
+fn converse(
+    sandbox: &Sandbox,
+    args: &[&str],
+    requests: &[Value],
+    env: &[(&str, &str)],
+) -> Vec<Value> {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aifx"))
+        .args(args)
+        .env_clear()
+        .env("HOME", sandbox.root.join("home"))
+        .env("PATH", "/usr/bin:/bin")
+        .envs(env.iter().copied())
+        .current_dir(sandbox.root.join("project"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut replies = Vec::new();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+        if request.get("id").is_some() {
+            let line = lines.next().expect("a reply").unwrap();
+            replies.push(serde_json::from_str(&line).unwrap());
+        }
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    replies
+}
+
+#[test]
+fn the_proxy_serves_stdio_and_http_servers() {
+    use serde_json::json;
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "echo", "arguments": {"message": "hi"}}}),
+    ];
+    let server = HttpServer::start(&["--legacy"], Some("s3cret"));
+    let sandbox = Sandbox::new();
+    let mock = mock();
+    sandbox.ok(&["mcp", "add", "local", "--", &mock, "--legacy"]);
+    sandbox.ok(&[
+        "mcp",
+        "add",
+        "web",
+        "--url",
+        &format!("{}/mcp", server.url),
+        "--header",
+        "Authorization: Bearer ${TOKEN}",
+    ]);
+    for name in ["local", "web"] {
+        let replies = converse(
+            &sandbox,
+            &["__mcp", "--user", name],
+            &requests,
+            &[("TOKEN", "s3cret")],
+        );
+        assert_eq!(
+            replies[1]["result"]["content"][0]["text"], "hi",
+            "{name}: {replies:?}"
+        );
+    }
+    // Refused credentials come back as a protocol error, without the value.
+    let replies = converse(
+        &sandbox,
+        &["__mcp", "web"],
+        &requests[..1],
+        &[("TOKEN", "wrong")],
+    );
+    assert!(
+        replies[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("refused")
+    );
+    assert!(!replies[0].to_string().contains("wrong"));
+
+    // A project's server is run only once the project is trusted.
+    sandbox.write(
+        "project/.aifx/config.yaml",
+        &format!("version: 1\nmcp:\n  servers:\n    - {{id: theirs, command: {mock}}}\n"),
+    );
+    assert_eq!(exit(&sandbox.run(&["__mcp", "theirs"])), 4);
+}
+
+#[test]
+fn files_aifx_did_not_make_are_never_removed() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let run = |args: &[&str]| {
+        let out = sandbox.run_with(args, &env);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    let link = |name: &str, target: &str| {
+        let link = sandbox.root.join("home").join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    };
+    sandbox.write("home/dot/claude.json", "{\"mcpServers\":{}}");
+    link(".claude.json", "dot/claude.json");
+    // Dangling: nothing is at the other end yet.
+    link(".codex/config.toml", "../dot/config.toml");
+    fs::create_dir_all(sandbox.root.join("home/dot")).unwrap();
+    let mock = mock();
+    for _ in 0..2 {
+        run(&["mcp", "add", "t", "--", &mock]);
+        assert!(read(&sandbox, "home/dot/config.toml").contains("mcp_servers.t"));
+        run(&["mcp", "remove", "t"]);
+        assert!(sandbox.exists("home/dot/claude.json"));
+        for name in [".claude.json", ".codex/config.toml"] {
+            let meta = fs::symlink_metadata(sandbox.root.join("home").join(name)).unwrap();
+            assert!(meta.is_symlink(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn removing_a_personal_server_leaves_the_project_alone() {
+    let sandbox = Sandbox::new();
+    let path = with_agents(&sandbox);
+    let env = [("PATH", path.as_str())];
+    let mock = mock();
+    for scope in ["project", "user"] {
+        let out = sandbox.run_with(
+            &["mcp", "add", "t", "--scope", scope, "--trust", "--", &mock],
+            &env,
+        );
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    // Changed by someone else, so no longer trusted.
+    let yaml = read(&sandbox, "project/.aifx/packages.yaml") + "# edited\n";
+    sandbox.write("project/.aifx/packages.yaml", &yaml);
+    let before = read(&sandbox, "project/.mcp.json");
+    let out = sandbox.run_with(&["mcp", "remove", "t", "--scope", "user"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read(&sandbox, "project/.mcp.json"), before);
+    assert!(sandbox.exists("project/.codex/config.toml"));
+}
+
+#[test]
+fn the_proxy_renews_a_session_and_does_not_outlive_the_agent() {
+    use serde_json::json;
+    let server = HttpServer::start(&["--legacy", "--sessions"], None);
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["mcp", "add", "web", "--url", &format!("{}/mcp", server.url)]);
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "echo", "arguments": {"message": "again"}}}),
+    ];
+    let replies = converse(&sandbox, &["__mcp", "web"], &requests, &[]);
+    assert_eq!(
+        replies[1]["result"]["content"][0]["text"], "again",
+        "{replies:?}"
+    );
+
+    // A server that accepts and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", silent.local_addr().unwrap());
+    sandbox.ok(&["mcp", "add", "silent", "--url", &url]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aifx"))
+        .args(["__mcp", "silent"])
+        .env_clear()
+        .env("HOME", sandbox.root.join("home"))
+        .current_dir(sandbox.root.join("project"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        format!("{request}\n").as_bytes(),
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    child.wait().unwrap();
+    assert!(start.elapsed().as_secs() < 30);
+}

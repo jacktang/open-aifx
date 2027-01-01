@@ -1,13 +1,20 @@
 //! `doctor`, `agent doctor` and `status`.
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::agent::lookup;
+use super::servers::{State, references, sync};
+use super::workspace::Workspace;
 use super::{Io, context, layer_lines, layer_values};
 use crate::agents::{AGENTS, Agent};
-use crate::config::{Resolved, load, merge};
+use crate::config::{Resolved, load, merge, schema};
 use crate::exit::{Code, Error};
+use crate::fsutil::{Ledger, Transaction};
+use crate::packages::ledger_path;
 
 #[derive(Serialize)]
 struct Check {
@@ -93,8 +100,90 @@ fn report(io: &mut Io, checks: Vec<Check>) -> Result<(), Error> {
     }
 }
 
-pub fn doctor(io: &mut Io) -> Result<(), Error> {
+/// Whether the MCP servers are in the agents' files, and whether they can start.
+/// `repair` writes missing and outdated entries that aifx owns.
+fn server_checks(io: &mut Io, repair: bool) -> Result<Vec<Check>, Error> {
+    let workspace = Workspace::load(context()?)?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| Error::new(Code::Config, "HOME is not set"))?;
+    let path = ledger_path(&workspace.ctx.dirs);
+    let found = if repair {
+        let mut tx = Transaction::begin(&workspace.ctx.dirs.state)?;
+        let mut ledger = Ledger::load(&path)?;
+        let found = sync(&workspace, &home, &mut ledger, Some(&mut tx), &[])?;
+        ledger.save(&mut tx, &path)?;
+        tx.commit()?;
+        for file in &found.written {
+            io.note(format!("repaired {}", file.display()));
+        }
+        found
+    } else {
+        sync(&workspace, &home, &mut Ledger::load(&path)?, None, &[])?
+    };
+
+    let mut checks: Vec<Check> = found
+        .installations
+        .iter()
+        .map(|i| {
+            let (status, state) = match i.state {
+                State::Configured => ("ok", "configured"),
+                State::Missing => ("warn", "missing or outdated; run `aifx doctor --repair`"),
+                State::Stale => ("warn", "no longer declared; run `aifx doctor --repair`"),
+                State::Blocked => ("warn", "edited or not written by aifx; left alone"),
+            };
+            let detail = format!("{} for {}: {state}", i.name, i.agent);
+            check("mcp", status, format!("{detail} ({})", i.file.display()))
+        })
+        .collect();
+    checks.extend(found.warnings.into_iter().map(|w| check("mcp", "warn", w)));
+
+    // A server that cannot start is degraded, however well it is configured.
+    let resolved = merge(workspace.layers.iter().filter(|l| l.trusted));
+    for item in &resolved.servers {
+        let Ok(server) = serde_json::from_value::<schema::Server>(item.spec.clone()) else {
+            continue;
+        };
+        let id = &server.id;
+        if let Some(command) = server.command.as_ref().filter(|c| !runnable(c)) {
+            let detail = format!(
+                "{id} is degraded: `{}` was not found",
+                command.escape_default()
+            );
+            checks.push(check("mcp", "warn", detail));
+        }
+        let values = server.env.iter().chain(&server.headers);
+        for name in values.flat_map(|v| v.values()).flat_map(|v| references(v)) {
+            if std::env::var_os(&name).is_none() {
+                let detail = format!("{id} is degraded: {name} is not set in this shell");
+                checks.push(check("mcp", "warn", detail));
+            }
+        }
+    }
+    Ok(checks)
+}
+
+fn runnable(command: &str) -> bool {
+    let file = |p: PathBuf| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if command.contains('/') {
+        return file(PathBuf::from(command));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|d| file(d.join(command))))
+}
+
+pub fn doctor(io: &mut Io, repair: bool) -> Result<(), Error> {
     let (mut checks, resolved) = config_checks();
+    if resolved.is_some() {
+        match server_checks(io, repair) {
+            Ok(found) => checks.extend(found),
+            Err(e) => checks.push(check("mcp", "fail", e.message)),
+        }
+    }
     checks.extend(
         AGENTS
             .iter()

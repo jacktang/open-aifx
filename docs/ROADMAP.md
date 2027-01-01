@@ -45,7 +45,7 @@ These are working defaults. Changing 1 or 2 after M1 is expensive.
 | 4 | Code Mode | `mcp search / call` works without installing the server into any agent | Matches Uber; central to context savings |
 | 5 | Hooks | **Approved change to §4.3:** installed with an MCP integration, and by `skill add` / `plugin add` when telemetry is on | Skill use would otherwise go unrecorded (gap A) |
 | 6 | First agents | Claude Code and Codex, then OpenCode, then Cursor | §18 |
-| 7 | Telemetry | Off by default; local store first, export opt-in | §10.2 |
+| 7 | Telemetry | **Decided:** on by default, stored locally; sent only to a configured endpoint | Departs from §10.2 and FR-012 |
 
 ## 3. Gaps in the spec, and how this roadmap handles them
 
@@ -112,9 +112,9 @@ Ship in four steps.
 - [x] Built-in skill that teaches agents to use `aifx mcp search` and `call`
 
 **M3b: Agent installation**
-- [ ] Write MCP entries for Claude Code and Codex
+- [x] Write MCP entries for Claude Code and Codex
 - [ ] Enable M2 plugins that declare MCP servers
-- [ ] Lifecycle states from §9.1, including `degraded` and repair through `doctor`
+- [x] Lifecycle states from §9.1, including `degraded` and repair through `doctor`
 
 **M3c: Hooks**
 - [ ] Local event store with the §10.1 schema, retention limit and purge
@@ -124,6 +124,7 @@ Ship in four steps.
 - [ ] Codex: users must review and trust non-managed hooks (`/hooks`), so `doctor` reports untrusted or changed hooks
 - [ ] CLI-side event for `mcp call` (gap B)
 - [ ] With telemetry off, handlers record nothing
+- [ ] Tell the user on first use, listing the fields; `aifx telemetry` commands
 
 **M3d: Skill tracing**
 
@@ -157,7 +158,7 @@ Known limits: an event means a skill was activated, not that it worked. Codex se
 
 ### M5: Telemetry export (FR-012, 013)
 
-- [ ] Opt-in flow that shows the event fields first
+- [ ] Export only to a configured endpoint, after showing the event fields
 - [ ] Asynchronous export with bounded queue and backoff; OTLP as the first format
 - [ ] Organization-managed endpoint and policy
 - [ ] Redaction tests: no prompts, arguments, outputs, source or credentials

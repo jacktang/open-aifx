@@ -54,9 +54,21 @@ enum Command {
     #[command(subcommand)]
     Mcp(McpCommand),
     /// Check the configuration and installed agents
-    Doctor,
+    Doctor {
+        /// Write the MCP entries that are missing from the agents' files
+        #[arg(long)]
+        repair: bool,
+    },
     /// Summarize what applies in this directory
     Status,
+    /// Run a configured MCP server for an agent
+    #[command(name = "__mcp", hide = true)]
+    Proxy {
+        server: String,
+        /// Read only the user's own configuration
+        #[arg(long)]
+        user: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -146,6 +158,9 @@ enum McpCommand {
         env: Vec<String>,
         #[arg(long)]
         description: Option<String>,
+        /// Use it through `aifx mcp` only; do not add it to the agents
+        #[arg(long)]
+        no_install: bool,
         #[arg(last = true)]
         command: Vec<String>,
         #[command(flatten)]
@@ -321,8 +336,9 @@ fn dispatch(args: Vec<OsString>, out: &mut dyn Write, err: &mut dyn Write) -> Re
         }
         Command::Marketplace(MarketCommand::Remove { name }) => commands::market_remove(io, &name),
         Command::Mcp(command) => mcp(io, command),
-        Command::Doctor => commands::doctor(io),
+        Command::Doctor { repair } => commands::doctor(io, repair),
         Command::Status => commands::status(io),
+        Command::Proxy { server, user } => commands::proxy(&server, user),
     }
 }
 
@@ -366,6 +382,7 @@ fn mcp(io: &mut Io, command: McpCommand) -> Result<(), Error> {
             headers,
             env,
             description,
+            no_install,
             command,
             options,
         } => {
@@ -375,6 +392,7 @@ fn mcp(io: &mut Io, command: McpCommand) -> Result<(), Error> {
                 headers,
                 env,
                 description,
+                no_install,
                 command,
             };
             commands::mcp_add(io, server, options.into())

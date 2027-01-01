@@ -93,11 +93,6 @@ pub fn run(io: &mut Io, options: RunOptions) -> Result<(), Error> {
     let args = agent.render(model, &resolved.below(&["agents", id, "settings"]))?;
 
     warn(io, &resolved);
-    if !resolved.servers.is_empty() {
-        io.note(
-            "MCP servers are used through `aifx mcp`; they are not added to the agent itself yet",
-        );
-    }
     if resolved.get(&["persona"]).is_some() {
         io.note("warning: personas are not applied yet");
     }
@@ -144,7 +139,7 @@ pub fn run(io: &mut Io, options: RunOptions) -> Result<(), Error> {
     }
 
     let mut tx = Transaction::begin(&workspace.ctx.dirs.state)?;
-    let done = workspace.apply(&mut tx, &plan, &[])?;
+    let done = workspace.apply(&mut tx, &plan, &[], &[])?;
     if !approved.is_empty() {
         TrustStore::record(&workspace.ctx.dirs, &mut tx, &approved)?;
     }

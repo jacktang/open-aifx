@@ -26,7 +26,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    fn into_error(self) -> Error {
+    pub(super) fn into_error(self) -> Error {
         match self {
             Failure::Timeout => transport("the server did not answer in time"),
             Failure::Status(_, e) | Failure::Fatal(e) => e,
@@ -307,15 +307,7 @@ impl Client {
     pub fn call(&mut self, tool: &Tool, arguments: &Value) -> Result<Value, Error> {
         let mut headers = Vec::new();
         if self.modern && matches!(self.connection, Connection::Http(_)) {
-            for (name, path) in header_params(&tool.input_schema).unwrap_or_default() {
-                let value = path.iter().try_fold(arguments, |v, key| v.get(key));
-                let text = match value {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(v @ (Value::Bool(_) | Value::Number(_))) => v.to_string(),
-                    _ => continue,
-                };
-                headers.push((format!("Mcp-Param-{name}"), header_value(&text)));
-            }
+            headers = param_headers(&tool.input_schema, arguments);
         }
         let params = json!({"name": tool.name, "arguments": arguments});
         self.request("tools/call", params, &headers, self.timeout)
@@ -374,7 +366,22 @@ fn header_params(schema: &Value) -> Option<BTreeMap<String, Vec<String>>> {
 }
 
 /// Plain ASCII as it is; anything else in the specification's base64 form.
-fn header_value(value: &str) -> String {
+/// The `Mcp-Param-*` headers that a tool's schema asks for.
+pub(super) fn param_headers(schema: &Value, arguments: &Value) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    for (name, path) in header_params(schema).unwrap_or_default() {
+        let value = path.iter().try_fold(arguments, |v, key| v.get(key));
+        let text = match value {
+            Some(Value::String(s)) => s.clone(),
+            Some(v @ (Value::Bool(_) | Value::Number(_))) => v.to_string(),
+            _ => continue,
+        };
+        headers.push((format!("Mcp-Param-{name}"), header_value(&text)));
+    }
+    headers
+}
+
+pub(super) fn header_value(value: &str) -> String {
     let plain = value.bytes().all(|b| (0x20..0x7f).contains(&b))
         && value.trim() == value
         && !(value.starts_with("=?base64?") && value.ends_with("?="));

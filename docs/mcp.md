@@ -56,6 +56,36 @@ and to no others. A locally configured server wins over a gateway server with th
 Project files are used only after you have approved them, because a `command` runs on your
 machine. `aifx agent run --trust` approves them.
 
+## In the agents
+
+A configured server is also added to each agent's own MCP settings, so it works with no further
+command. `aifx mcp add --no-install`, or `install: false`, keeps a server out; `aifx mcp` still
+reaches it. Gateway servers are never added.
+
+| Declared in | Claude Code | Codex |
+|---|---|---|
+| Your configuration, team or organization | `~/.claude.json` | `~/.codex/config.toml` |
+| The repository or a directory in it | `.mcp.json` | `.codex/config.toml` |
+| `config.local.yaml` | not added | not added |
+
+Each entry runs `aifx __mcp <name>`, so URLs, headers and secrets stay in `aifx` configuration.
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured.
+
+- Only the text of the entries `aifx` wrote is changed or removed, and a file that `aifx` did not
+  create is never deleted. An entry of the same name that you wrote,
+  or edited, is left alone with a warning.
+- `aifx doctor` shows each entry and what stops a server from starting. `aifx doctor --repair`
+  writes missing and outdated entries.
+- Home entries hold the path of the `aifx` you ran; repair them after moving it. Project files
+  are shared, so they run `aifx` from `PATH`.
+- Claude Code asks you to approve servers from `.mcp.json`. Codex reads `.codex/config.toml`
+  only in projects you trust.
+- Names containing `.` are not accepted by agents; use those servers through `aifx mcp`.
+- Claude Code rewrites `~/.claude.json` while it runs. If an entry disappears after a change
+  made during a session, run `aifx doctor --repair`.
+- For servers reached over HTTP the proxy passes requests and replies; it does not hold open a
+  separate stream for messages the server sends on its own, and does not sign in with OAuth.
+
 ## Credentials
 
 Do not put secrets in YAML. In `env` and `headers` values:
